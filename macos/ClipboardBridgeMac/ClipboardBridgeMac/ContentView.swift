@@ -2,17 +2,23 @@ import SwiftUI
 import AppKit
 
 struct ContentView: View {
-    @StateObject private var ble = BLECentralManager()
+    @ObservedObject var model: BridgeAppModel
+    @ObservedObject var ble: BLECentralManager
     @State private var code = ""
     @State private var editPairing = false
     @State private var confirmForget = false
-    @State private var windowID: ObjectIdentifier?
     @AppStorage("ClipboardBridge.peerAlias") private var peerAlias = "Galaxy S23"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("ClipboardBridge").font(.largeTitle)
             Text("Mac ↔ S23 · 암호화된 텍스트 공유").foregroundStyle(.secondary)
+            HStack {
+                Toggle("로그인 시 실행", isOn: Binding(get: { model.launchAtLogin }, set: model.setLaunchAtLogin)).disabled(model.loginBusy)
+                Toggle("자동 연결·재연결", isOn: Binding(get: { ble.autoConnectionEnabled }, set: ble.setAutoConnection))
+                Button("로그인 항목 설정", action: model.openLoginSettings)
+            }
+            Text(model.loginStatus).font(.caption).foregroundStyle(.secondary)
             if !ble.hasPairing || editPairing {
                 GroupBox("처음 한 번 연결 코드 등록") {
                     VStack(alignment: .leading, spacing: 10) {
@@ -36,8 +42,9 @@ struct ContentView: View {
             }
             Text(ble.status).font(.headline).textSelection(.enabled)
             HStack {
-                Button("검색 시작", action: ble.startScan).disabled(ble.active || !ble.hasPairing)
-                Button(ble.waiting ? "전송 취소·연결 중지" : "연결 중지") { ble.stop() }.disabled(!ble.active)
+                Button(ble.autoConnectionEnabled ? "지금 다시 연결" : "검색 시작", action: ble.startScan)
+                    .disabled((ble.active && !ble.autoConnectionEnabled) || !ble.hasPairing)
+                Button(ble.waiting ? "전송 취소·일시 중지" : "연결 일시 중지") { ble.stop() }.disabled(!ble.active)
             }
             List(ble.devices) { device in
                 HStack {
@@ -51,7 +58,9 @@ struct ContentView: View {
             }.frame(minHeight: 80, maxHeight: 140)
             GroupBox("클립보드 공유 · \(peerAlias)") {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Mac에서 텍스트를 복사한 뒤 보내세요. 수신한 내용은 ‘복사’를 눌러야 클립보드에 들어갑니다.")
+                    Toggle("Mac 자동 보내기", isOn: Binding(get: { ble.autoForwardEnabled }, set: ble.setAutoForward))
+                    Text(ble.autoForwardStatus).font(.caption).foregroundStyle(.secondary)
+                    Text("자동 보내기를 켜면 연결 후 새로 복사한 일반 텍스트를 S23에 보냅니다. S23에서도 ‘받은 텍스트 자동 복사’를 켜세요.")
                     HStack {
                         Button("클립보드 보내기", action: ble.sendClipboard).disabled(!ble.authenticated || ble.waiting)
                         Button("받은 내용 복사", action: ble.copyReceived).disabled(!ble.authenticated || ble.receivedText == nil)
@@ -62,16 +71,16 @@ struct ContentView: View {
                     Text(ble.delivery).textSelection(.enabled)
                 }.padding(6)
             }
-            Text("일반 텍스트 최대 64 KiB. Mac의 다른 창으로 전환해도 연결을 유지합니다. S23 앱은 화면에 열어 두세요.")
+            Text("창을 닫아도 메뉴 막대에서 계속 실행됩니다. 잠자기 후 자동 연결을 복구하며, 다시 연결한 뒤 새로 복사한 텍스트부터 보냅니다. S23에서는 백그라운드 수신을 켜 두세요.")
                 .font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("연결 진단") { Text(ble.transportStatus).font(.caption) }
         }
         .padding(24)
         .frame(minWidth: 640, minHeight: 600)
-        .background(WindowReader { windowID = ObjectIdentifier($0) })
-        .task { ble.loadPairing() }
+        .task { ble.loadPairing(); model.refreshLoginStatus() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshLoginStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            if let window = note.object as? NSWindow, ObjectIdentifier(window) == windowID { ble.stop() }
+            if (note.object as? NSWindow)?.identifier?.rawValue == "ClipboardBridge.settings" { code = ""; editPairing = false }
         }
         .alert("Mac의 연결 코드를 삭제할까요?", isPresented: $confirmForget) {
             Button("취소", role: .cancel) { }
@@ -83,20 +92,4 @@ struct ContentView: View {
     }
 }
 
-/// Observe this window's close, without treating focus loss or minimization as disconnects.
-private struct WindowReader: NSViewRepresentable {
-    let onWindow: (NSWindow) -> Void
-    func makeNSView(context: Context) -> NSView { ReportingView(onWindow: onWindow) }
-    func updateNSView(_ nsView: NSView, context: Context) { }
-    private final class ReportingView: NSView {
-        let onWindow: (NSWindow) -> Void
-        init(onWindow: @escaping (NSWindow) -> Void) { self.onWindow = onWindow; super.init(frame: .zero) }
-        required init?(coder: NSCoder) { fatalError("Unsupported initializer") }
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let window { DispatchQueue.main.async { self.onWindow(window) } }
-        }
-    }
-}
-
-#Preview { ContentView() }
+#Preview { let model = BridgeAppModel(); ContentView(model: model, ble: model.ble) }

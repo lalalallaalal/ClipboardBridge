@@ -1,6 +1,8 @@
 # ClipboardBridge BLE protocol v2
 
-Current app protocol: v2 encrypted text. Upgrade both apps together; no fallback
+Current app protocol: v2 encrypted text. Optional automatic Mac → Android sharing
+uses the identical authenticated TEXT/RECEIPT messages; see
+[automatic sharing](automatic-mac-to-android.md). Upgrade both apps together; no fallback
 to plaintext or v1. All integers below are unsigned little endian.
 
 ## GATT
@@ -125,9 +127,13 @@ so the receiver is not left with a partial assembly.
 | Receipt timeout / retries | 5 seconds after FINISH transport completion / once |
 
 Frames and timers are serialized on the main thread using monotonic clocks.
-Disconnect/stop/window close or Android backgrounding discards all partial work,
-received text and session state. A new connection uses new keys and IDs. Delivery
-means the receiving app authenticated and accepted text, not OS clipboard copy.
+Disconnect/stop discards all partial work, received text and session state.
+Closing Mac settings does not stop the application-owned BLE manager. Automatic
+recovery creates a fresh session after failure/wake; it never retries old-session
+ciphertext or replays an offline clipboard. Android Activity backgrounding does not stop the
+foreground receiver; explicit service stop/destruction does. A new connection uses
+new keys and IDs. Delivery means the receiving app authenticated and accepted
+text, not OS clipboard copy.
 
 ## Shared public test vectors (hex)
 

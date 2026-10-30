@@ -1,7 +1,9 @@
 package com.lala.clipboardbridge
 
+import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
@@ -19,13 +21,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
-import com.lala.clipboardbridge.ble.BlePeripheralManager
+import androidx.core.content.edit
+import com.lala.clipboardbridge.ble.BleReceiverService
 import com.lala.clipboardbridge.ui.theme.ClipboardBridgeTheme
 
 class MainActivity : ComponentActivity() {
-    private val ble by lazy { BlePeripheralManager(applicationContext) }
+    private val ble by lazy { (application as ClipboardBridgeApplication).ble }
     private var visible = false
     private var showCode by mutableStateOf(false)
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // Refusing notification visibility does not refuse the already-granted BLE permission.
+        if (visible) startReceiver()
+    }
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (visible) {
             if (ble.hasPermissions()) startWithBluetooth()
@@ -33,7 +40,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val enableBluetooth = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (visible && ble.isBluetoothEnabled()) ble.start() else ble.showMessage("Bluetooth를 켠 뒤 서버 시작을 눌러 주세요.")
+        if (visible && ble.isBluetoothEnabled()) requestReceiver() else ble.showMessage("Bluetooth를 켠 뒤 수신 시작을 눌러 주세요.")
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,7 +63,7 @@ class MainActivity : ComponentActivity() {
                         Text("ClipboardBridge", style = MaterialTheme.typography.headlineMedium)
                         Text("S23 ↔ Mac · 암호화된 텍스트 공유")
                         Text(state.status, style = MaterialTheme.typography.titleMedium)
-                        if (!state.active) {
+                        if (!state.receiverRunning) {
                             Button(onClick = {
                                 if (state.hasPairing) confirmNew = true else { showCode = false; ble.generatePairing() }
                             }) { Text("새 연결 코드 만들기") }
@@ -70,18 +77,28 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         OutlinedTextField(value = alias, onValueChange = { alias = it.take(40) }, label = { Text("상대 기기 별명") }, singleLine = true)
-                        Button(onClick = { showCode = false; requestStart() }, enabled = !state.active && state.hasPairing) { Text("서버 시작") }
-                        OutlinedButton(onClick = { ble.stop() }, enabled = state.active) { Text(if (state.waiting) "전송 취소·연결 중지" else "연결 중지") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Button(onClick = { showCode = false; requestStart() }, enabled = !state.receiverRunning && state.hasPairing,
+                                modifier = Modifier.weight(2f)) { Text("백그라운드 수신 시작") }
+                            OutlinedButton(onClick = { BleReceiverService.stop(this@MainActivity) }, enabled = state.receiverRunning,
+                                modifier = Modifier.weight(1f)) { Text("수신 중지") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Switch(checked = state.automaticCopy, onCheckedChange = ble::setAutomaticCopy)
+                            Text("받은 텍스트 자동 복사")
+                        }
+                        Text("켜면 앞으로 받는 Mac 텍스트를 자동으로 클립보드에 넣습니다. 잠겨 있으면 잠금을 푼 뒤 반영합니다.")
                         HorizontalDivider()
                         Text("클립보드 공유 · $alias", style = MaterialTheme.typography.titleMedium)
-                        Text("텍스트를 복사한 뒤 보내세요. 수신한 내용은 복사 버튼을 눌러야 클립보드에 들어갑니다.")
+                        Text("Mac에서 자동 보내기를 켜면 폰의 다른 앱에서도 바로 붙여넣을 수 있습니다. 폰 → Mac은 이 화면에서 보내기를 눌러 주세요.")
                         Button(onClick = ble::sendClipboard, enabled = state.authenticated && !state.waiting) { Text("클립보드 보내기") }
                         Button(onClick = ble::copyReceived, enabled = state.authenticated && state.receivedBytes > 0) { Text("받은 내용 복사") }
                         if (state.waiting) { LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth()) }
                         Text("보냄 ${state.sent} · 전달 확인 ${state.delivered} · 수신 ${state.received}")
                         Text("받은 텍스트: ${state.receivedBytes}바이트")
                         Text(state.delivery)
-                        Text("일반 텍스트 최대 64 KiB. S23 앱이 백그라운드로 이동하면 연결과 전송이 중지됩니다.")
+                        Text(state.copyStatus)
+                        Text("일반 텍스트 최대 64 KiB. 다른 앱으로 전환해도 수신을 유지합니다. 앱이나 알림에서 수신을 중지할 수 있습니다.")
                         Text(state.diagnostic, style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = {
                             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
@@ -102,13 +119,30 @@ class MainActivity : ComponentActivity() {
     override fun onStart() { visible = true; super.onStart() }
     override fun onStop() {
         visible = false; showCode = false
-        if (ble.state.active) ble.stop("앱이 백그라운드로 이동해 중지되었습니다. 서버를 다시 시작해 주세요.")
+        ble.setUiFocused(false)
         super.onStop()
+    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        ble.setUiFocused(visible && hasFocus)
     }
     private fun requestStart() { if (ble.hasPermissions()) startWithBluetooth() else permissions.launch(ble.requiredPermissions()) }
     private fun startWithBluetooth() {
         try {
-            if (ble.isBluetoothEnabled()) ble.start() else enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            if (ble.isBluetoothEnabled()) requestReceiver() else enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
         } catch (_: SecurityException) { ble.showMessage("근처 기기 권한을 확인한 뒤 다시 시작해 주세요.") }
+    }
+    private fun requestReceiver() {
+        if (!visible) return
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !getPreferences(MODE_PRIVATE).getBoolean("notificationAsked", false)) {
+            getPreferences(MODE_PRIVATE).edit { putBoolean("notificationAsked", true) }
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else startReceiver()
+    }
+    private fun startReceiver() {
+        if (!visible) return
+        try { BleReceiverService.start(this) }
+        catch (_: RuntimeException) { ble.showMessage("백그라운드 수신을 시작하지 못했습니다. 앱 화면에서 다시 시도해 주세요.") }
     }
 }

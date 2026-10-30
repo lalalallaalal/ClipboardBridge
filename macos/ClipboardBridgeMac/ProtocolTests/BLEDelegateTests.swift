@@ -9,6 +9,7 @@ final class BLEDelegateTests: XCTestCase {
         // CBPeripheralDelegate callbacks are optional ObjC methods: compiling alone
         // does not prove the radio stack can invoke a Swift implementation.
         let callbacks = [
+            #selector(CBCentralManagerDelegate.centralManagerDidUpdateState(_:)),
             #selector(CBPeripheralDelegate.peripheral(_:didDiscoverServices:)),
             #selector(CBPeripheralDelegate.peripheral(_:didDiscoverCharacteristicsFor:error:)),
             #selector(CBPeripheralDelegate.peripheral(_:didUpdateNotificationStateFor:error:)),

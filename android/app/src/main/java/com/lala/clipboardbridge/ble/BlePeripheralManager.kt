@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.bluetooth.le.*
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipDescription
@@ -23,16 +24,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import com.lala.clipboardbridge.protocol.BleProtocol
 import com.lala.clipboardbridge.protocol.SecureProtocol
 import com.lala.clipboardbridge.protocol.SecureSession
 import com.lala.clipboardbridge.protocol.SecureOutbox
 import com.lala.clipboardbridge.security.PairingStore
 import com.lala.clipboardbridge.protocol.GattPeerGate
+import com.lala.clipboardbridge.protocol.IncomingClipboard
+import com.lala.clipboardbridge.protocol.ReceiverFailure
 
 data class PeripheralState(
     val status: String = "서버를 시작해 주세요.",
     val active: Boolean = false,
+    val receiverRunning: Boolean = false,
+    val failure: ReceiverFailure = ReceiverFailure.NONE,
     val ready: Boolean = false,
     val authenticated: Boolean = false,
     val hasPairing: Boolean = false,
@@ -42,6 +48,8 @@ data class PeripheralState(
     val sent: Int = 0,
     val delivered: Int = 0,
     val received: Int = 0,
+    val automaticCopy: Boolean = false,
+    val copyStatus: String = "받은 내용은 복사 버튼을 눌러 클립보드에 넣을 수 있습니다.",
     val delivery: String = "—",
     val diagnostic: String = "쓰기 요청 0 · 응답 0 · 알림 완료 0"
 )
@@ -49,8 +57,13 @@ data class PeripheralState(
 /** All state and BLE operations are confined to the main looper. */
 @SuppressLint("MissingPermission") // Entry points and callbacks check runtime grants.
 class BlePeripheralManager(private val context: Context) {
-    var state by mutableStateOf(PeripheralState())
-        private set
+    private val preferences = context.getSharedPreferences("clipboardbridge.settings", Context.MODE_PRIVATE)
+    private var uiState by mutableStateOf(PeripheralState(automaticCopy = preferences.getBoolean("automaticCopy", false)))
+    var onStateChanged: ((PeripheralState) -> Unit)? = null
+    var state: PeripheralState
+        get() = uiState
+        private set(value) { uiState = value; onStateChanged?.invoke(value) }
+    private var uiFocused = false
     private val main = Handler(Looper.getMainLooper())
     private val bluetooth = context.getSystemService(BluetoothManager::class.java)
     private var server: BluetoothGattServer? = null
@@ -64,7 +77,7 @@ class BlePeripheralManager(private val context: Context) {
     private val pairingStore = PairingStore(context)
     private var credentialsLoaded = false
     private var secret: ByteArray? = null
-    private var receivedText: String? = null
+    private val incomingClipboard = IncomingClipboard()
     private var session: SecureSession? = null
     private var outbox = SecureOutbox()
     private var inFlight: SecureOutbox.Item? = null
@@ -87,9 +100,18 @@ class BlePeripheralManager(private val context: Context) {
         hasPermissions() && bluetooth?.adapter?.isEnabled == true
     } catch (_: SecurityException) { false }
     fun showMessage(message: String) { state = state.copy(status = message) }
+    fun setReceiverRunning(running: Boolean) { if (state.receiverRunning != running) state = state.copy(receiverRunning = running) }
+    fun setUiFocused(focused: Boolean) { uiFocused = focused }
+    fun setAutomaticCopy(enabled: Boolean) {
+        preferences.edit { putBoolean("automaticCopy", enabled) }
+        incomingClipboard.disableAutomatic() // Never retroactively apply an old receipt.
+        state = state.copy(automaticCopy = enabled, copyStatus = if (enabled)
+            "자동 복사 켜짐 — 앞으로 받는 텍스트부터 반영합니다." else "자동 복사 꺼짐")
+    }
 
     fun start() {
         if (state.active) return
+        state = state.copy(failure = ReceiverFailure.NONE)
         loadPairing()
         if (secret == null) { showMessage("먼저 연결 코드를 만들고 Mac에 등록해 주세요."); return }
         if (!hasPermissions()) {
@@ -116,14 +138,16 @@ class BlePeripheralManager(private val context: Context) {
             session = null
             outbox = SecureOutbox()
             writeRequests = 0; writeResponses = 0; notificationCompletions = 0
-            state = PeripheralState(status = "GATT 서비스 등록 중", active = true, hasPairing = true)
+            state = PeripheralState(status = "GATT 서비스 등록 중", active = true, hasPairing = true,
+                automaticCopy = state.automaticCopy, receiverRunning = state.receiverRunning)
             advertiser = available
             phaseDeadline = now() + 10000
             ContextCompat.registerReceiver(context, adapterReceiver,
-                IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED)
+                IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply { addAction(Intent.ACTION_USER_PRESENT) },
+                ContextCompat.RECEIVER_EXPORTED)
             receiverRegistered = true
             server = bluetooth.openGattServer(context, callbacks(epoch))
-            val host = server ?: return@safe stop("GATT 서버를 열지 못했습니다.")
+            val host = server ?: return@safe stop("GATT 서버를 열지 못했습니다.", ReceiverFailure.RETRY)
             val service = BluetoothGattService(BleProtocol.SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
             val rx = BluetoothGattCharacteristic(BleProtocol.RX,
                 BluetoothGattCharacteristic.PROPERTY_WRITE, BluetoothGattCharacteristic.PERMISSION_WRITE)
@@ -133,12 +157,12 @@ class BlePeripheralManager(private val context: Context) {
             }
             service.addCharacteristic(rx)
             service.addCharacteristic(tx)
-            if (!host.addService(service)) return@safe stop("GATT 서비스 등록 요청 실패")
+            if (!host.addService(service)) return@safe stop("GATT 서비스 등록 요청 실패", ReceiverFailure.RETRY)
             startTicker(epoch)
         }
     }
 
-    fun stop(reason: String = "중지됨 — 서버를 다시 시작할 수 있습니다.") {
+    fun stop(reason: String = "중지됨 — 서버를 다시 시작할 수 있습니다.", failure: ReceiverFailure = ReceiverFailure.NONE) {
         generation++
         tick?.let(main::removeCallbacks)
         tick = null
@@ -161,8 +185,9 @@ class BlePeripheralManager(private val context: Context) {
         outbox = SecureOutbox()
         inFlight = null
         session = null
-        receivedText = null
-        state = state.copy(status = reason, active = false, ready = false, authenticated = false, waiting = false, receivedBytes = 0, progress = 0f,
+        incomingClipboard.clear()
+        state = state.copy(status = reason + if (failure == ReceiverFailure.RETRY) " · 수신 재시도 대기" else "", failure = failure, active = false, ready = false, authenticated = false, waiting = false, receivedBytes = 0, progress = 0f,
+            copyStatus = "수신이 중지되어 받은 텍스트를 비웠습니다.",
             delivery = if (state.waiting) "전송 취소됨" else state.delivery)
     }
 
@@ -194,6 +219,7 @@ class BlePeripheralManager(private val context: Context) {
     }
     fun sendClipboard() {
         if (!state.authenticated || state.waiting) return
+        if (!uiFocused) { state = state.copy(delivery = "앱 화면에서 직접 보내기를 눌러 주세요."); return }
         try {
             val clipboard = context.getSystemService(ClipboardManager::class.java)
             val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
@@ -219,22 +245,36 @@ class BlePeripheralManager(private val context: Context) {
     }
     fun copyReceived() {
         if (!state.authenticated) return
-        val text = receivedText ?: return
+        val text = incomingClipboard.text ?: return
+        writeClipboard(text, automatic = false)
+    }
+    private fun applyAutomaticCopy() {
+        val text = incomingClipboard.pendingCopy(state.automaticCopy, state.authenticated, unlocked = true) ?: return
+        if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) {
+            state = state.copy(copyStatus = "수신됨 — 잠금을 풀면 최신 텍스트를 자동 복사합니다.")
+            return
+        }
+        writeClipboard(text, automatic = true)
+    }
+    private fun writeClipboard(text: String, automatic: Boolean) {
         val clip = ClipData.newPlainText("ClipboardBridge", text)
         if (Build.VERSION.SDK_INT >= 33) clip.description.extras = PersistableBundle().apply {
             putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
         }
         try {
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-            state = state.copy(delivery = "받은 내용을 S23 클립보드에 복사했습니다. 원하는 앱에 붙여넣으세요.")
-        } catch (_: SecurityException) { state = state.copy(delivery = "클립보드에 복사하지 못했습니다. 다시 눌러 주세요.") }
+            incomingClipboard.copied()
+            state = state.copy(copyStatus = if (automatic) "자동 복사 완료 — 원하는 앱에 바로 붙여넣으세요."
+                else "받은 내용을 S23 클립보드에 복사했습니다. 원하는 앱에 붙여넣으세요.")
+        } catch (_: RuntimeException) { state = state.copy(copyStatus = "수신했지만 클립보드에 복사하지 못했습니다. 앱에서 ‘받은 내용 복사’를 눌러 주세요.") }
     }
 
     private val adapterReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_USER_PRESENT) { applyAutomaticCopy(); return }
             if (intent?.action == BluetoothAdapter.ACTION_STATE_CHANGED &&
                 intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR) != BluetoothAdapter.STATE_ON) {
-                stop("Bluetooth가 꺼졌습니다. 켠 뒤 서버를 다시 시작해 주세요.")
+                stop("Bluetooth가 꺼졌습니다. 켜지면 수신을 재개합니다.", ReceiverFailure.WAIT_FOR_BLUETOOTH)
             }
         }
     }
@@ -244,16 +284,16 @@ class BlePeripheralManager(private val context: Context) {
             service.characteristics.forEach { characteristic ->
                 diagnostic("GATT characteristic uuid=${characteristic.uuid} handle=${characteristic.instanceId} properties=${characteristic.properties}")
             }
-            if (status != BluetoothGatt.GATT_SUCCESS) stop("GATT 서비스 등록 실패 ($status)")
+            if (status != BluetoothGatt.GATT_SUCCESS) stop("GATT 서비스 등록 실패 ($status)", ReceiverFailure.RETRY)
             else if (service.uuid == BleProtocol.SERVICE) startAdvertising(epoch)
         }
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) = post(epoch) {
             // Android reports pre-existing links from unrelated GATT users here.
             // Do not claim a peer, stop advertising or cancel other links on this event.
             if (newState == BluetoothProfile.STATE_DISCONNECTED && peerGate.linkStateChanged(device, false)) {
-                stop("연결이 해제되었습니다. 서버를 다시 시작해 주세요. ($status)")
+                reopenAfterPeerDisconnect()
             } else if (device == peer && status != BluetoothGatt.GATT_SUCCESS) {
-                stop("연결 오류 ($status)")
+                stop("연결 오류 ($status)", ReceiverFailure.RETRY)
             }
         }
         override fun onCharacteristicWriteRequest(device: BluetoothDevice, requestId: Int,
@@ -317,7 +357,7 @@ class BlePeripheralManager(private val context: Context) {
                         advertiseCallback?.let { advertiser?.stopAdvertising(it) }
                     }
                     if (responseNeeded && !respond(device, requestId, status, offset)) return@post
-                    if (!enable && subscribed) stop("알림 구독이 해제되었습니다. 다시 연결해 주세요.")
+                    if (!enable && subscribed) reopenAfterPeerDisconnect()
                     else {
                         state = state.copy(ready = enable, status = if (state.authenticated) "보안 연결됨 — 클립보드 텍스트를 보낼 수 있습니다."
                             else if (enable) "연결 코드로 기기 인증 중" else "알림 구독 대기")
@@ -340,7 +380,7 @@ class BlePeripheralManager(private val context: Context) {
             notificationCompletions++
             diagnostic("TX complete id=${frame.id} final=${frame.final} status=$status")
             inFlight = null
-            if (status != BluetoothGatt.GATT_SUCCESS) stop("알림 전송 실패 ($status)")
+            if (status != BluetoothGatt.GATT_SUCCESS) stop("알림 전송 실패 ($status)", ReceiverFailure.RETRY)
             else { if (frame.final) session?.transportCompleted(frame.id, now()); pump() }
         }
     }
@@ -353,7 +393,7 @@ class BlePeripheralManager(private val context: Context) {
                     state = state.copy(status = "광고 중 — Mac에서 검색하고 연결해 주세요.")
                 }
             }
-            override fun onStartFailure(errorCode: Int) = post(epoch) { stop("BLE 광고 시작 실패 ($errorCode)") }
+            override fun onStartFailure(errorCode: Int) = post(epoch) { stop("BLE 광고 시작 실패 ($errorCode)", ReceiverFailure.RETRY) }
         }
         advertiseCallback = callback
         advertiser?.startAdvertising(AdvertiseSettings.Builder().setConnectable(true)
@@ -361,16 +401,19 @@ class BlePeripheralManager(private val context: Context) {
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM).build(),
             AdvertiseData.Builder().addServiceUuid(ParcelUuid(BleProtocol.SERVICE))
                 .setIncludeDeviceName(false).setIncludeTxPowerLevel(false).build(), callback)
-            ?: stop("BLE advertiser를 사용할 수 없습니다.")
+            ?: stop("BLE advertiser를 사용할 수 없습니다.", ReceiverFailure.RETRY)
     }
 
     private fun receive(packet: SecureProtocol.Packet) {
         try { process(checkNotNull(session).receive(packet, now())) }
         catch (_: Exception) { protocolFailure() }
     }
+    private fun reopenAfterPeerDisconnect() {
+        stop("연결이 해제되었습니다. 새 연결을 준비합니다.", ReceiverFailure.RETRY)
+    }
     private fun protocolFailure() {
         stop(if (state.authenticated) "보안 전송에 실패했습니다. 다시 연결해 주세요."
-            else "기기 인증에 실패했습니다. 양쪽 연결 코드와 앱 버전을 확인해 주세요.")
+            else "기기 인증에 실패했습니다. 양쪽 연결 코드와 앱 버전을 확인해 주세요.", ReceiverFailure.RETRY)
     }
     private fun process(events: List<SecureSession.Event>) {
         for (event in events) when (event) {
@@ -380,8 +423,9 @@ class BlePeripheralManager(private val context: Context) {
                 state = state.copy(authenticated = true, status = "보안 연결됨 — 클립보드 텍스트를 보낼 수 있습니다.")
             }
             is SecureSession.Event.Text -> {
-                receivedText = event.text
+                incomingClipboard.receive(event.text, state.automaticCopy)
                 state = state.copy(received = state.received + 1, receivedBytes = event.text.toByteArray(Charsets.UTF_8).size)
+                applyAutomaticCopy()
             }
             is SecureSession.Event.Delivered -> state = state.copy(delivered = state.delivered + 1,
                 progress = 1f, delivery = "수신 앱에 전달 완료 · ${event.bytes}바이트")
@@ -406,13 +450,13 @@ class BlePeripheralManager(private val context: Context) {
             characteristic.value = item.bytes
             host.notifyCharacteristicChanged(device, characteristic, false)
         }
-        if (!success) stop("알림 전송 요청 실패")
+        if (!success) stop("알림 전송 요청 실패", ReceiverFailure.RETRY)
     }
     private fun respond(device: BluetoothDevice, id: Int, status: Int, offset: Int, bytes: ByteArray? = null): Boolean {
         val success = server?.sendResponse(device, id, status, offset, bytes) == true
         if (success) writeResponses++
         diagnostic("GATT response request=$id status=$status accepted=$success")
-        if (!success) stop("GATT 응답 전송 실패")
+        if (!success) stop("GATT 응답 전송 실패", ReceiverFailure.RETRY)
         return success
     }
     private fun startTicker(epoch: Int) {
@@ -421,12 +465,13 @@ class BlePeripheralManager(private val context: Context) {
                 if (epoch != generation || !state.active) return
                 safe {
                     val time = now()
-                    if (phaseDeadline?.let { time >= it } == true) stop("BLE 준비 시간이 초과되었습니다. 다시 시작해 주세요.")
-                    else if (inFlight?.let { time - inFlightSince >= 10000 || time - it.created >= 600000 } == true) stop("알림 전송 시간이 초과되었습니다.")
+                    if (phaseDeadline?.let { time >= it } == true) stop("BLE 준비 시간이 초과되었습니다. 다시 시작해 주세요.", ReceiverFailure.RETRY)
+                    else if (inFlight?.let { time - inFlightSince >= 10000 || time - it.created >= 600000 } == true) stop("알림 전송 시간이 초과되었습니다.", ReceiverFailure.RETRY)
                     else try { session?.let { process(it.poll(time)) } }
                     catch (_: Exception) { protocolFailure() }
                 }
-                if (epoch == generation && state.active) main.postDelayed(this, 100)
+                if (epoch == generation && state.active) main.postDelayed(this,
+                    if (inFlight != null || state.waiting || phaseDeadline != null) 100 else 1000)
             }
         }
         tick = task
@@ -442,7 +487,8 @@ class BlePeripheralManager(private val context: Context) {
         }
         try { work() }
         catch (_: SecurityException) { stop("Bluetooth 권한이 변경되었습니다. 권한을 확인해 주세요.") }
-        catch (_: IllegalStateException) { stop("Bluetooth 상태가 변경되었습니다. 다시 시작해 주세요.") }
+        catch (_: IllegalStateException) { stop("Bluetooth 상태가 변경되었습니다.",
+            if (isBluetoothEnabled()) ReceiverFailure.RETRY else ReceiverFailure.WAIT_FOR_BLUETOOTH) }
     }
     private fun now() = SystemClock.elapsedRealtime()
 
