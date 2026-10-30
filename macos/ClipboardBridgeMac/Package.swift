@@ -8,7 +8,7 @@ let package = Package(
     targets: [
         .target(name: "ClipboardBridgeProtocol", path: "ClipboardBridgeMac",
                 exclude: ["Assets.xcassets", "ClipboardBridgeMacApp.swift", "ContentView.swift",
-                          "ClipboardBridgeMac.entitlements"], sources: ["Protocol", "BLE"]),
+                          "ClipboardBridgeMac.entitlements"], sources: ["Protocol", "BLE", "Security"]),
         .testTarget(name: "ClipboardBridgeProtocolTests", dependencies: ["ClipboardBridgeProtocol"],
                     path: "ProtocolTests")
     ]

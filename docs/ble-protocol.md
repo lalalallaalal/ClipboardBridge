@@ -1,4 +1,7 @@
-# ClipboardBridge BLE protocol v1
+# ClipboardBridge BLE protocol v2
+
+Current app protocol: v2 encrypted text. Upgrade both apps together; no fallback
+to plaintext or v1. All integers below are unsigned little endian.
 
 ## GATT
 
@@ -17,14 +20,139 @@ zero. A validated enable request to the service's TX claims the application peer
 raw Android GATT link connection events do not. Reads before a peer is selected
 return disabled; afterward only the selected peer can access CCCD. A second
 subscriber is rejected without cancelling its underlying system Bluetooth link.
-Unsubscribed peers cannot send Hello.
+Unsubscribed peers cannot send application frames.
 Android replies to requests requiring responses, including invalid ones. Prepared
 writes, nonzero write offsets and unsupported reads/writes are rejected with GATT
 errors; no partial frame is stored. TX notifications use `confirm=false`.
 On API 33+ use the byte-array `notifyCharacteristicChanged` overload; API 29–32
 use the legacy overload with a serialized queue.
 
-## Frame
+## V2 frames and reassembly
+
+One complete frame per GATT write/notification, at most 20 bytes regardless of
+negotiated MTU. No long writes or MTU negotiation is required.
+
+| Offset | Bytes | Field |
+| --- | --- | --- |
+| 0 | 1 | Version 02 |
+| 1 | 1 | Frame type: START 10, PART 11, FINISH 12 (hex) |
+| 2 | 2 | Direction-local logical message ID, 1…65535 |
+| 4 | 2 | Payload length, 0…14; must equal remaining frame bytes |
+| 6 | 0…14 | Binary payload, by frame type below |
+
+| Frame | Payload |
+| --- | --- |
+| START | kind UInt8 + total envelope length UInt32 (exactly five bytes) |
+| PART | chunk index UInt16 starting at zero + 1…12 envelope bytes |
+| FINISH | Empty; accept only after exactly the declared bytes arrived |
+
+Reject unknown versions/types/kinds, zero IDs, bad lengths, repeated in-progress
+START, missing/reordered/overflowing PART or incomplete FINISH. No text event
+is emitted before FINISH, AEAD verification and strict UTF-8 validation.
+
+At most five simultaneous incoming assemblies, only one of kind TEXT; the other
+slots allow small control envelopes. Non-SESSION control envelopes are bounded
+at 96 bytes; TEXT at 65,564. This prevents a receipt from waiting behind a large
+transfer in the opposite direction. Outbound control messages have priority at
+frame boundaries; each logical queue is capped at 32. Oversubscription fails the
+session instead of allowing unbounded buffering.
+
+## Logical messages and cryptography
+
+| Kind | Value | Envelope / decrypted body |
+| --- | --- | --- |
+| SESSION | 00 | Plaintext random 16-byte public challenge, ID must be 1 |
+| AUTH | 01 | Encrypted one-byte sender role (Mac 01, Android 02) |
+| TEXT | 02 | Encrypted nonempty strict UTF-8, 1…65,536 bytes |
+| RECEIPT | 03 | Encrypted target ID UInt16 + SHA-256 of exact target envelope (32 bytes) |
+
+SESSION is not authenticated text and generates no receipt. Derive the same
+32-byte AES key on both sides:
+
+```
+IKM  = 16-byte app pairing secret
+salt = MacChallenge[16] || AndroidChallenge[16]
+info = ASCII("ClipboardBridge/v2/session")
+key  = HKDF-SHA256(IKM, salt, info, 32)
+```
+
+The pairing secret is never sent by BLE. Every connection generates new random
+challenges. Each encrypted envelope is `nonce[12] || ciphertext || tag[16]`,
+using AES-256-GCM with a fresh random 96-bit nonce and full 128-bit tag. Associated
+data is exactly nine bytes:
+
+```
+02 || kind[1] || senderRole[1] || messageID UInt16LE || envelopeLength UInt32LE
+```
+
+Both sides send AUTH after receiving the other challenge. AUTH and TEXT generate
+an encrypted RECEIPT; receipts generate no further receipt. Authentication is
+complete only after a valid peer AUTH and a matching receipt for one's own AUTH.
+TEXT is rejected before this state. Roles, IDs, lengths and kinds are bound to
+the ciphertext. Wrong keys/metadata, invalid AEAD or UTF-8 cause session failure;
+never expose a partial/plaintext error payload. No plaintext preview or logs.
+
+## IDs, delivery and retries
+
+IDs are allocated for *every* local logical message, including RECEIPT, starting
+at SESSION=1. IDs are independent per direction. Do not reuse/wrap during a
+connection; ID exhaustion closes the session and requires reconnecting. A receipt
+refers to an opposite-direction pending AUTH/TEXT ID and its exact envelope hash;
+an authenticated wrong hash is a failure. Unknown/stale receipt targets have no
+delivery effect. Transport callbacks alone never increment delivery counts.
+
+AUTH/TEXT receipt timeout is five seconds after successful transport completion
+of FINISH. Early valid receipts are accepted. Retry once with the identical ID,
+nonce and ciphertext; after the second timeout close and clear the session. A
+challenge with no peer challenge has the same five-second/one-retry behavior.
+No background resend occurs after cancellation or reconnect.
+
+Deduplicate completed incoming IDs for the entire connection (at most 65,535).
+Retain envelope hashes and exact outgoing receipt envelopes for the most recent
+64 completed messages. A matching duplicate resends its cached receipt but emits
+no text/delivery event. A conflicting duplicate fails. Replays older than that
+cache fail instead of being redisplayed. Queued retries whose receipt arrives
+before their START are skipped; once START was sent, finish the identical retry
+so the receiver is not left with a partial assembly.
+
+| Limit | Value |
+| --- | --- |
+| Mac Bluetooth/scan/connect/discovery | 15 seconds per phase |
+| Android service registration | 10 seconds |
+| Authentication after subscription | 30 seconds |
+| Individual GATT write/notification / reassembly inactivity | 10 seconds |
+| Total logical send / assembly lifetime | 600 seconds |
+| Receipt timeout / retries | 5 seconds after FINISH transport completion / once |
+
+Frames and timers are serialized on the main thread using monotonic clocks.
+Disconnect/stop/window close or Android backgrounding discards all partial work,
+received text and session state. A new connection uses new keys and IDs. Delivery
+means the receiving app authenticated and accepted text, not OS clipboard copy.
+
+## Shared public test vectors (hex)
+
+These values are public fixtures, never production credentials. Both platform
+suites assert the same results. Secret=bytes 00…0F, Mac challenge=10…1F,
+Android challenge=20…2F, nonce=30…3B, AUTH plaintext=01, Mac ID=2.
+
+| Value | Hex |
+| --- | --- |
+| HKDF key | `df3fa177f5dd2a5dcd583ef0095e21c7550b9f1b141c5dd7f6a1551f6ca47035` |
+| AAD | `02010102001d000000` |
+| Combined envelope | `303132333435363738393a3bafd921a5f2bb0d1c99569138289e6381f8` |
+| START AUTH ID 2 | `021002000500011d000000` |
+| FINISH ID 2 | `021202000000` |
+
+HKDF fixture was independently calculated with HMAC-SHA256; AEAD output matches
+Java JCA and CryptoKit. Random nonce/challenge generation is used in app sessions.
+
+## Historical v1 — commit 408d4a4 only
+
+The codecs/tests below preserve the fixed-Hello milestone. Current BLE managers
+reject these frames with an update-needed error. They must never carry clipboard
+text, and v1 acceptance results do not validate v2 hardware operation.
+
+### V1 frame
 
 Exactly one complete frame per RX write / TX notification. No delimiter, JSON,
 fragmentation, long write or MTU negotiation is needed. Maximum frame = 20 bytes
@@ -44,7 +172,7 @@ copies the ID of the opposite direction's Hello. Reject unknown version/type,
 zero ID, invalid UTF-8, unsupported text, length mismatch and frame size overflow.
 Do not log rejected payloads.
 
-## Delivery and retries
+### V1 delivery and retries
 
 - Each direction allocates IDs 1…65535 independently. Reconnect to reset; do not
   reuse or wrap an ID during a connection.
@@ -63,7 +191,7 @@ Do not log rejected payloads.
   initial Hello and no additional automatic Hello is sent.
 - Transport completion/Write Response alone is not proof of application delivery.
 
-## Shared test vectors (hex)
+### V1 shared test vectors (hex)
 
 | Frame | Bytes |
 | --- | --- |

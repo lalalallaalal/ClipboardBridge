@@ -10,8 +10,6 @@ import SwiftUI
 @main
 struct ClipboardBridgeMacApp: App {
     var body: some Scene {
-        WindowGroup {
-            ContentView()
-        }
+        Window("ClipboardBridge", id: "main") { ContentView() }
     }
 }
