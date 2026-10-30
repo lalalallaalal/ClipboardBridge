@@ -1,0 +1,24 @@
+.DS_Store
+
+# macOS
+.AppleDouble
+
+# Xcode
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.build/
+
+# Android Studio / Gradle
+.gradle/
+.idea/
+build/
+local.properties
+*.iml
+.cxx/
+
+# Secrets
+.env
+.env.*
+*.keystore
+*.jks
