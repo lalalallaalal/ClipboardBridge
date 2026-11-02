@@ -1,9 +1,44 @@
 # ClipboardBridge architecture — encrypted clipboard sharing
 
+## Current high-speed path — 2026-11-02
+
+The approved implementation now uses authenticated BLE to bootstrap a persistent
+TLS 1.3 connection on the same LAN. Android's existing foreground receiver owns
+the TLS server; Mac's Network.framework client follows the OS route, including
+Ethernet. No Wi-Fi credentials, hotspot setup or Internet relay are involved.
+See [LAN protocol](lan-protocol.md) and [LAN validation](lan-testing.md).
+
+After mutual BLE authentication, Android sends an encrypted LAN_OFFER containing
+the IPv4 endpoint, exact certificate SHA-256 pin and a single-use 60-second token.
+Mac verifies the pinned certificate and sends the token inside TLS. Images use
+LAN exclusively; Mac text prefers LAN and retains BLE fallback. Android → Mac
+remains manual BLE text. Both apps must be updated together.
+
+Healthy LAN survives transient BLE reconnection. Explicit stop, code rotation or
+deletion, Mac sleep/quit, Android receiver shutdown and data-channel failure clear
+the relevant connection and pending work. Wake/network recovery establishes a new
+channel through fresh authenticated BLE offers; old offline clipboard data is
+never replayed. The foreground service owns unlock events even during BLE recovery.
+
+LAN images preserve resolution within PNG 8 MiB, long edge 8192 and 16,777,216
+pixels; exceeding bounds triggers Mac downsampling. PNG metadata is stripped,
+conversion runs off the main thread, and Android validates/decodes before storage.
+The temporary FileProvider cache is now 8 files / 64 MiB / 24 hours, cleaned on
+start/write, with possible earlier OS eviction. This is not clipboard history.
+Legacy BLE image limits below describe that transport only, not current LAN sends.
+
+LAN mode observes Mac clipboard changes at 100 ms intervals with a 50 ms debounce.
+Only the latest pending copy is kept. A hashed receipt distinguishes stored,
+OS-applied, locked/deferred and copy-failed results; an app receipt does not prove
+the user's destination app accepted a paste. No clipboard contents or secrets are
+logged. Mac adds network.client and local-network usage text; Android declares
+INTERNET/ACCESS_NETWORK_STATE and requests ACCESS_LOCAL_NETWORK on API 37+.
+Permission denial leaves BLE text available and explains why images cannot send.
+
 ## Scope and roles
 
 The current milestone supports manual sharing in both directions and opt-in
-automatic Mac → Android text sharing, with application pairing and authenticated
+automatic Mac → Android text/image sharing, with application pairing and authenticated
 encryption. Android reception continues in a user-started foreground service.
 The committed fixed-Hello baseline is
 `408d4a4`; its v1 codecs/tests remain as regression coverage. Both installed apps
@@ -15,7 +50,7 @@ and opt-in automatic peer selection/reconnection. See
 
 | Platform | Role | Ownership |
 | --- | --- | --- |
-| macOS / SwiftUI / CoreBluetooth | Central / GATT client | Filtered scan, user-selected phone, discovery, TX subscription, serialized RX writes with response |
+| macOS / SwiftUI / CoreBluetooth | Central / GATT client | Filtered scan, user-selected phone, discovery, TX subscription, serialized RX writes; bounded image-only command windows with response checkpoints |
 | Android / Compose / platform BLE | Peripheral / GATT server | Connectable advertising, service/CCCD, validated RX writes, serialized TX notifications |
 
 BLE state, callbacks and queues run on the main thread. Android callbacks carry a
@@ -59,42 +94,49 @@ through re-registration; neither plaintext preferences nor payload logging is us
 
 ## Clipboard actions and memory
 
-**클립보드 보내기** reads only the current plain text, validates a nonempty strict
-UTF-8 encoding up to 65,536 bytes, encrypts, chunks and sends it. Reject oversize,
-non-text or malformed input without truncation. Never resolve clipboard URIs,
-images or files. Optional **Mac 자동 보내기** polls only the change counter
-about four times per second while authenticated. It reads text only on a new
-change, debounces briefly and queues at most the latest pending copy. Enabling,
-connecting and reconnecting arm a counter baseline without reading/sending an
-existing clipboard. Disable/disconnect clears pending automatic text. Explicit
-manual sends and copies of received Android text suppress an automatic echo.
+Mac **클립보드 보내기** reads the current text or PNG/TIFF image representation.
+Text remains nonempty strict UTF-8 up to 64 KiB, without truncation. ImageIO
+normalizes image data to PNG without source metadata, downsamples to at most
+8192px on the long edge / 16MP and reduces further if needed to fit 8 MiB on LAN
+(legacy BLE image normalization is 1600px / 512 KiB). Conversion
+runs off the main thread; stale results are ignored after new copies, opt-out or
+disconnect. Clipboard file URLs are never followed. See [image design](image-sharing-plan.md).
+Android → Mac retains focused, manual text sending only.
 
-The receiving app holds only the latest fully authenticated text in RAM and shows
-its byte count, not its contents. **받은 내용 복사** explicitly writes it to the OS
-clipboard. Android marks copied text sensitive to suppress the system preview.
-Optional **받은 텍스트 자동 복사** applies only future Android receipts to its
-clipboard, including while another app has focus. While device-locked it keeps
-only the latest received text in RAM and applies on unlock if the session remains
-authenticated and the setting remains on. A stop clears this deferred copy. The
-Android service never reads the clipboard; manual phone sending requires the
-focused Activity. The user can then paste. Delivery confirmation means the peer
-app received the message; it does not guarantee the OS clipboard write or a paste.
+Optional **Mac 자동 보내기** polls the change counter about ten times per second
+on LAN (four times per second on BLE)
+while authenticated. Only new changes are read. Text/images share a latest-only
+pending slot with a short debounce; enabling or reconnecting never sends an old
+clipboard. Explicit manual sends and copies of Android text suppress an echo.
 
-A stop, disconnect, failure or new pairing clears received text, partial transfers,
-queues and session keys from application references. Runtime memory zeroization
-is not guaranteed by Swift/Kotlin. Manually or automatically copied OS clipboard
-text remains
-available for pasting and is managed by the OS/user. No clipboard history is saved.
-Logs contain only operation IDs, lengths/statuses and counters; never text, pairing
-codes, keys or ciphertext. Diagnostics must use harmless user-copied fixtures.
+Android holds the latest received item reference. Images are fully decoded and
+saved atomically under app-private cache, exposed only through a narrow,
+non-exported FileProvider with temporary URI read grants. Cache retention is at
+most 24h, 8 images, 64 MiB, cleaned on next store/manager creation; OS can evict it
+sooner. This is not history. No media-library/storage permission is added.
+
+**받은 내용 복사** writes the current item to the OS clipboard. Android's opt-in
+**받은 내용 자동 복사** applies new text/images while backgrounded, deferring only
+the latest item while locked until unlock in the same authenticated session.
+ClipData is marked sensitive to suppress previews. A stop clears deferred work.
+Images can be pasted only by apps supporting image URI input. Delivery confirms
+accepted/validated content, not the OS clipboard write or target-app paste.
+
+Stop, data-channel disconnect, failure or new pairing clears received item references, pending
+copies, partial transfers, queues and session keys. It does not invalidate an
+already copied image URI immediately; bounded cache policy handles those files.
+OS clipboard content remains managed by OS/user. Runtime zeroization is not
+guaranteed. Logs contain metadata only, never contents, images, pairing codes,
+keys or ciphertext. Diagnostics use public fixtures.
 
 ## Queues, limits and lifecycle
 
-One outgoing TEXT may await its receipt per direction. RX writes and TX
-notifications each have one transport operation in flight. Small control messages
-have priority and may interleave between TEXT frames; one inbound text plus small
+One outgoing TEXT or IMAGE may await its receipt per direction. Mac bounds image writes to 15 commands plus a response checkpoint, respecting
+CoreBluetooth backpressure. Other writes remain response-based. RX response writes
+and TX notifications each have one operation in flight. Small control messages
+have priority and may interleave between content frames; one inbound content message plus small
 control assemblies fit within a five-assembly bound. The pending logical queue
-is capped at 32 messages. Same-ID retries reuse ciphertext; duplicate texts do
+is capped at 32 messages. Same-ID retries reuse ciphertext; duplicate items do
 not increment the receive count. Connection-local IDs never wrap. Detailed bounds
 and timeout behavior are in the protocol reference.
 
@@ -148,3 +190,16 @@ Mac reads and Android writes require the respective explicit local opt-ins.
   not rememberSaveable and is cleared when the Activity leaves the foreground.
 
 Hardware validation and known lower-level BLE history: [testing guide](testing.md).
+
+## 2026-11-02: 재연결 시 GATT 데이터베이스 유지
+
+이미지 반복 시험에서 Mac의 Service Changed → 연결 해제 → Android GATT 서버
+재생성 → 다음 서비스 변경으로 이어질 수 있는 반복 경로를 확인했다.
+정상 peer 연결 해제나 CCCD 해제 시에는 등록된 Android GATT 서버/특성을 유지하고,
+peer·인증 키·조립 중 데이터·송신 큐·지연 복사를 비운 뒤 다시 광고한다.
+새 구독에서는 새 challenge와 인증을 사용하며 이전 내용을 자동 재전송하지 않는다.
+
+알림 완료 콜백이 아직 남아 있으면 기존의 서버 재생성 경로를 유지해 늦은 콜백이
+새 세션 알림으로 오인되지 않게 한다. 권한/무선/프로토콜/알림 오류와 명시적 중지는
+기존 전체 정리 정책을 유지한다. 실제 기기가 현재 서비스를 무효화하면 Mac은
+계속 안전하게 연결을 정리하고 재검색한다. 무효화된 서비스를 임의로 무시하지 않는다.

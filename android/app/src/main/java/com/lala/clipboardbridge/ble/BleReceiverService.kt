@@ -35,7 +35,9 @@ class BleReceiverService : Service() {
     private val retry = Runnable { attemptRecovery() }
     private val adapterReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (!recovery.enabled || intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            if (!recovery.enabled) return
+            if (intent?.action == Intent.ACTION_USER_PRESENT) { ble.onUserUnlocked(); return }
+            if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
             val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
             if (state == BluetoothAdapter.STATE_ON && !ble.state.active && ble.state.failure == ReceiverFailure.WAIT_FOR_BLUETOOTH) {
                 recovery.bluetoothReady(SystemClock.elapsedRealtime()); scheduleRetry()
@@ -50,7 +52,7 @@ class BleReceiverService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "클립보드 백그라운드 수신", NotificationManager.IMPORTANCE_LOW)
         )
-        ContextCompat.registerReceiver(this, adapterReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(this, adapterReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply { addAction(Intent.ACTION_USER_PRESENT) }, ContextCompat.RECEIVER_EXPORTED)
         ble.onStateChanged = changed@ { state ->
             if (!recovery.enabled) return@changed
             if (state.authenticated) recovery.authenticated()
@@ -121,7 +123,9 @@ class BleReceiverService : Service() {
     }
 
     private fun notificationText(state: PeripheralState) = when {
-        state.authenticated && state.automaticCopy -> "보안 연결됨 · 받은 텍스트 자동 복사 켜짐"
+        state.lanConnected && state.automaticCopy -> "LAN 보안 연결됨 · 받은 내용 자동 복사 켜짐"
+        state.lanConnected -> "LAN 보안 연결됨 · 자동 복사 꺼짐"
+        state.authenticated && state.automaticCopy -> "보안 연결됨 · 받은 내용 자동 복사 켜짐"
         state.authenticated -> "보안 연결됨 · 자동 복사 꺼짐"
         state.ready -> "기기 인증 중"
         !state.active && state.failure == ReceiverFailure.WAIT_FOR_BLUETOOTH -> "Bluetooth 켜짐 대기 · 수신 중지 가능"

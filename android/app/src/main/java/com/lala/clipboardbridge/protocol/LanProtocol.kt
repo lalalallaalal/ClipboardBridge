@@ -1,0 +1,56 @@
+package com.lala.clipboardbridge.protocol
+
+class LanOffer(val address: ByteArray, val port: Int, val certificateHash: ByteArray, val token: ByteArray) {
+    init {
+        require(address.size == 4 && (address[0].toInt() and 255) in 1..223 && address[0] != 127.toByte())
+        require(port in 1..65535 && certificateHash.size == 32 && token.size == 32)
+    }
+    fun body() = byteArrayOf(1) + address + SecureProtocol.u16(port) + certificateHash + token
+    companion object {
+        fun decode(bytes: ByteArray): LanOffer {
+            require(bytes.size == 71 && bytes[0] == 1.toByte())
+            return LanOffer(bytes.copyOfRange(1, 5), SecureProtocol.read16(bytes, 5), bytes.copyOfRange(7, 39), bytes.copyOfRange(39, 71))
+        }
+    }
+}
+
+class LanTicket(val offer: LanOffer, val expires: Long) {
+    private var consumed = false
+    @Synchronized fun accept(token: ByteArray, now: Long): Boolean {
+        if (consumed || now >= expires || !java.security.MessageDigest.isEqual(token, offer.token)) return false
+        consumed = true
+        return true
+    }
+}
+
+object LanProtocol {
+    const val MAX_IMAGE = 8 * 1024 * 1024
+    const val MAX_PROBE = 4 * 1024 * 1024
+    const val HELLO = 1; const val WELCOME = 2; const val PROBE = 3; const val IMAGE = 4
+    const val TEXT = 5; const val RECEIPT = 6; const val PING = 7; const val PONG = 8
+    data class Header(val kind: Int, val id: Long, val length: Int) {
+        init {
+            require(id in 0..0xffffffffL)
+            require(when (kind) {
+                HELLO -> id == 0L && length == 32
+                WELCOME, PING, PONG -> id == 0L && length == 0
+                PROBE -> id > 0 && length in 1..MAX_PROBE
+                IMAGE -> id > 0 && length in 33..MAX_IMAGE
+                TEXT -> id > 0 && length in 1..SecureProtocol.MAX_TEXT
+                RECEIPT -> id > 0 && length == 33
+                else -> false
+            })
+        }
+        fun bytes() = byteArrayOf(67, 66, 76, 49, kind.toByte()) + SecureProtocol.u32(id.toInt()) + SecureProtocol.u32(length)
+    }
+    fun read(input: java.io.DataInputStream, allowed: Set<Int>): Pair<Header, ByteArray> {
+        val header = header(ByteArray(13).also(input::readFully))
+        require(header.kind in allowed)
+        return header to ByteArray(header.length).also(input::readFully)
+    }
+    fun header(bytes: ByteArray): Header {
+        require(bytes.size == 13 && bytes.copyOfRange(0, 4).contentEquals(byteArrayOf(67, 66, 76, 49)))
+        val id = (0..3).fold(0L) { value, i -> value or ((bytes[5 + i].toLong() and 255) shl (8 * i)) }
+        return Header(bytes[4].toInt() and 255, id, SecureProtocol.read32(bytes, 9))
+    }
+}

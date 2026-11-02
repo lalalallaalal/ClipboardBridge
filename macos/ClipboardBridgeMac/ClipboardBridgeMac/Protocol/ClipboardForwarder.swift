@@ -2,9 +2,10 @@ import Foundation
 
 /// Latest-only, connection-local buffer. It never accesses an OS clipboard.
 nonisolated struct ClipboardForwarder {
-    enum Observation: Equatable { case text, emptyOrNonText, tooLarge }
+    enum Item: Equatable { case text(String), image(ClipboardImage) }
+    enum Observation: Equatable { case text, image, emptyOrNonText, tooLarge }
     private(set) var changeCount: Int?
-    private var pending: String?
+    private var pending: Item?
     private var changedAt: TimeInterval = 0
 
     mutating func arm(changeCount: Int) {
@@ -17,11 +18,19 @@ nonisolated struct ClipboardForwarder {
         pending = nil
         guard let text, !text.isEmpty else { return .emptyOrNonText }
         guard text.utf8.count <= SecureProtocol.maxText else { return .tooLarge }
-        pending = text; changedAt = now
+        pending = .text(text); changedAt = now
         return .text
     }
+    mutating func observe(changeCount: Int, image: ClipboardImage, now: TimeInterval) {
+        self.changeCount = changeCount; pending = .image(image); changedAt = now
+    }
     mutating func take(now: TimeInterval, canSend: Bool) -> String? {
-        guard canSend, now - changedAt >= 0.3 else { return nil }
+        guard case let .text(text) = takeItem(now: now, canSend: canSend) else { return nil }
+        return text
+    }
+    mutating func takeItem(now: TimeInterval, canSend: Bool, imagesAllowed: Bool = true, debounce: TimeInterval = 0.3) -> Item? {
+        guard canSend, now - changedAt >= debounce else { return nil }
+        if case .image = pending, !imagesAllowed { return nil }
         defer { pending = nil }
         return pending
     }

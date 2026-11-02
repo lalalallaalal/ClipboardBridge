@@ -247,6 +247,7 @@
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "같은 공유기에 연결된 Galaxy와 클립보드 이미지·텍스트를 암호화해 빠르게 공유합니다. 유선랜과 Wi-Fi를 모두 지원합니다.";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Galaxy S23과 사용자가 선택한 클립보드 텍스트를 암호화해 주고받기 위해 Bluetooth를 사용합니다.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -280,6 +281,7 @@
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "같은 공유기에 연결된 Galaxy와 클립보드 이미지·텍스트를 암호화해 빠르게 공유합니다. 유선랜과 Wi-Fi를 모두 지원합니다.";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Galaxy S23과 사용자가 선택한 클립보드 텍스트를 암호화해 주고받기 위해 Bluetooth를 사용합니다.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (

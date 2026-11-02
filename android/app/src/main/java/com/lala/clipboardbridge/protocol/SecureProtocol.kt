@@ -13,14 +13,21 @@ import javax.crypto.spec.SecretKeySpec
 /** V2 uses standard HKDF-SHA256 and AES-256-GCM, not BLE link security as peer identity. */
 object SecureProtocol {
     const val MAX_TEXT = 65536
-    const val MAX_ENVELOPE = MAX_TEXT + 28
+    const val MAX_ENVELOPE = ClipboardImage.MAX_BYTES + 6 + 28
+    fun isContent(kind: Int) = kind == TEXT || kind == IMAGE
     const val START = 0x10
     const val PART = 0x11
     const val FINISH = 0x12
+    const val IMAGE_PART = 0x13
     const val SESSION = 0
     const val AUTH = 1
     const val TEXT = 2
     const val RECEIPT = 3
+    const val IMAGE = 4
+    const val LAN_OFFER = 5
+    // Authentication/control/text still require an ATT response; commands are image-only.
+    fun permitsWrite(type: Int, responseNeeded: Boolean, authenticated: Boolean) =
+        responseNeeded || (type == IMAGE_PART && authenticated)
     private val random = SecureRandom()
     fun randomBytes(size: Int) = ByteArray(size).also(random::nextBytes)
     fun hash(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
@@ -86,34 +93,38 @@ object SecureProtocol {
     }
     class Packet(val type: Int, val id: Int, val payload: ByteArray) {
         init {
-            require(type in listOf(START, PART, FINISH) && id in 1..65535 && payload.size <= 14)
-            require(when (type) { START -> payload.size == 5; PART -> payload.size in 3..14; else -> payload.isEmpty() })
+            require(type in listOf(START, PART, FINISH, IMAGE_PART) && id in 1..65535 && payload.size <= if (type == IMAGE_PART) 238 else 14)
+            require(when (type) { START -> payload.size == 5; PART -> payload.size in 3..14; IMAGE_PART -> payload.size in 3..238; else -> payload.isEmpty() })
         }
         fun encode() = byteArrayOf(2, type.toByte()) + u16(id) + u16(payload.size) + payload
     }
     fun decode(bytes: ByteArray): Packet {
-        require(bytes.size in 6..20 && bytes[0] == 2.toByte()) { "Unsupported protocol; update both apps" }
+        require(bytes.size in 6..244 && bytes[0] == 2.toByte()) { "Unsupported protocol; update both apps" }
         require(read16(bytes, 4) == bytes.size - 6)
         return Packet(bytes[1].toInt() and 255, read16(bytes, 2), bytes.copyOfRange(6, bytes.size))
     }
     class Outbound(val kind: Int, val id: Int, val envelope: ByteArray) {
         val digest = hash(envelope)
-        fun packets(): List<Packet> = buildList {
+        fun packets(imageFrameLimit: Int = 20): List<Packet> = buildList {
+            val chunk = if (kind == IMAGE) imageFrameLimit.coerceIn(20, 244) - 8 else 12
+            require((envelope.size + chunk - 1) / chunk <= 65536)
             add(Packet(START, id, byteArrayOf(kind.toByte()) + u32(envelope.size)))
-            envelope.asList().chunked(12).forEachIndexed { index, bytes ->
-                add(Packet(PART, id, u16(index) + bytes.toByteArray()))
+            envelope.asList().chunked(chunk).forEachIndexed { index, bytes ->
+                add(Packet(if (kind == IMAGE) IMAGE_PART else PART, id, u16(index) + bytes.toByteArray()))
             }
             add(Packet(FINISH, id, byteArrayOf()))
         }
     }
 }
 
-/** Only one text transfer; small control envelopes may interleave to avoid receipt deadlocks. */
+/** One content transfer per direction; small controls may interleave to avoid receipt deadlocks. */
 class SecureSession(secret: ByteArray, val role: Int, val challenge: ByteArray = SecureProtocol.randomBytes(16)) {
     sealed interface Event {
         data class Send(val message: SecureProtocol.Outbound) : Event
         data object Authenticated : Event
         data class Text(val text: String) : Event
+        data class Image(val image: ClipboardImage) : Event
+        data class Offer(val offer: LanOffer) : Event
         data class Delivered(val bytes: Int) : Event
     }
     private data class Pending(val message: SecureProtocol.Outbound, val bytes: Int, val created: Long,
@@ -140,7 +151,9 @@ class SecureSession(secret: ByteArray, val role: Int, val challenge: ByteArray =
     private var sessionMessage: SecureProtocol.Outbound? = null
     private var sessionDeadline: Long? = null
     private var sessionRetried = false
-    val waitingForText: Boolean get() = pending.values.any { it.message.kind == SecureProtocol.TEXT }
+    val incomingImageProgress: Float? get() = assemblies.values.firstOrNull { it.kind == SecureProtocol.IMAGE }
+        ?.let { it.data.size().toFloat() / it.length }
+    val waitingForContent: Boolean get() = pending.values.any { SecureProtocol.isContent(it.message.kind) }
     init { require(secret.size == 16 && role in 1..2 && challenge.size == 16) }
 
     fun start(): List<Event> {
@@ -157,15 +170,29 @@ class SecureSession(secret: ByteArray, val role: Int, val challenge: ByteArray =
         return SecureProtocol.Outbound(kind, id, data)
     }
     fun sendText(text: String, now: Long): List<Event> {
-        check(authenticated && !waitingForText) { "Not ready" }
+        check(authenticated && !waitingForContent) { "Not ready" }
         val bytes = SecureProtocol.textBytes(text)
         val message = encrypted(SecureProtocol.TEXT, bytes)
         pending[message.id] = Pending(message, bytes.size, now)
         return listOf(Event.Send(message))
     }
+    fun sendImage(image: ClipboardImage, now: Long): List<Event> {
+        check(role == 1 && authenticated && !waitingForContent)
+        require(image.png.size <= ClipboardImage.MAX_BYTES && image.width <= ClipboardImage.MAX_DIMENSION && image.height <= ClipboardImage.MAX_DIMENSION)
+        val message = encrypted(SecureProtocol.IMAGE, image.body())
+        pending[message.id] = Pending(message, image.png.size, now)
+        return listOf(Event.Send(message))
+    }
+    val waitingForOffer get() = pending.values.any { it.message.kind == SecureProtocol.LAN_OFFER }
+    fun sendLanOffer(offer: LanOffer, now: Long): List<Event> {
+        check(role == 2 && authenticated && !waitingForOffer)
+        val message = encrypted(SecureProtocol.LAN_OFFER, offer.body())
+        pending[message.id] = Pending(message, 0, now)
+        return listOf(Event.Send(message))
+    }
     fun shouldSend(id: Int, kind: Int) = when (kind) {
         SecureProtocol.SESSION -> !authenticated
-        SecureProtocol.AUTH, SecureProtocol.TEXT -> pending.containsKey(id)
+        SecureProtocol.AUTH, SecureProtocol.TEXT, SecureProtocol.IMAGE, SecureProtocol.LAN_OFFER -> pending.containsKey(id)
         else -> true
     }
     fun transportCompleted(id: Int, now: Long) {
@@ -196,19 +223,22 @@ class SecureSession(secret: ByteArray, val role: Int, val challenge: ByteArray =
             SecureProtocol.START -> {
                 val kind = packet.payload[0].toInt() and 255
                 val length = SecureProtocol.read32(packet.payload, 1)
-                require(kind in 0..3 && packet.id !in assemblies && assemblies.size < 5)
+                require(kind in 0..5 && packet.id !in assemblies && assemblies.size < 5)
                 require(!completedIds.contains(packet.id) || completed.containsKey(packet.id)) { "Old replay" }
                 require(if (kind == SecureProtocol.SESSION) length == 16 && packet.id == 1
-                    else length in 28..(if (kind == SecureProtocol.TEXT) SecureProtocol.MAX_ENVELOPE else 96))
-                if (kind == SecureProtocol.TEXT) {
+                    else length in 28..(when (kind) { SecureProtocol.IMAGE -> SecureProtocol.MAX_ENVELOPE; SecureProtocol.TEXT -> SecureProtocol.MAX_TEXT + 28; SecureProtocol.LAN_OFFER -> 128; else -> 96 }))
+                if (kind == SecureProtocol.LAN_OFFER) check(authenticated && role == 1)
+                if (SecureProtocol.isContent(kind)) {
+                    require(kind != SecureProtocol.IMAGE || role == 2)
                     check(authenticated)
-                    require(assemblies.values.none { it.kind == SecureProtocol.TEXT })
+                    require(assemblies.values.none { SecureProtocol.isContent(it.kind) })
                 }
                 assemblies[packet.id] = Assembly(kind, length, now, now)
                 return emptyList()
             }
-            SecureProtocol.PART -> {
+            SecureProtocol.PART, SecureProtocol.IMAGE_PART -> {
                 val assembly = checkNotNull(assemblies[packet.id])
+                require((packet.type == SecureProtocol.IMAGE_PART) == (assembly.kind == SecureProtocol.IMAGE))
                 require(SecureProtocol.read16(packet.payload) == assembly.nextIndex)
                 require(assembly.data.size() + packet.payload.size - 2 <= assembly.length)
                 assembly.data.write(packet.payload, 2, packet.payload.size - 2)
@@ -250,6 +280,14 @@ class SecureSession(secret: ByteArray, val role: Int, val challenge: ByteArray =
                     check(authenticated)
                     events += Event.Text(SecureProtocol.strictText(plain))
                 }
+                SecureProtocol.IMAGE -> {
+                    check(authenticated && role == 2)
+                    events += Event.Image(ClipboardImage.fromBody(plain))
+                }
+                SecureProtocol.LAN_OFFER -> {
+                    check(authenticated && role == 1)
+                    events += Event.Offer(LanOffer.decode(plain))
+                }
                 SecureProtocol.RECEIPT -> {
                     require(plain.size == 34)
                     val target = SecureProtocol.read16(plain)
@@ -257,11 +295,11 @@ class SecureSession(secret: ByteArray, val role: Int, val challenge: ByteArray =
                         require(MessageDigest.isEqual(p.message.digest, plain.copyOfRange(2, 34))) { "Invalid receipt" }
                         pending.remove(target)
                         if (p.message.kind == SecureProtocol.AUTH) ownAuthenticated = true
-                        else events += Event.Delivered(p.bytes)
+                        else if (p.message.kind != SecureProtocol.LAN_OFFER) events += Event.Delivered(p.bytes)
                     }
                 }
             }
-            if (kind == SecureProtocol.AUTH || kind == SecureProtocol.TEXT) {
+            if (kind == SecureProtocol.AUTH || kind == SecureProtocol.LAN_OFFER || SecureProtocol.isContent(kind)) {
                 receipt = encrypted(SecureProtocol.RECEIPT, SecureProtocol.u16(id) + digest)
                 events += Event.Send(receipt)
             }
@@ -278,16 +316,16 @@ class SecureSession(secret: ByteArray, val role: Int, val challenge: ByteArray =
 
 class SecureOutbox {
     data class Item(val bytes: ByteArray, val id: Int, val final: Boolean, val created: Long, val index: Int, val total: Int, val kind: Int)
-    private class Cursor(val message: SecureProtocol.Outbound, val created: Long) {
-        val packets = message.packets()
+    private class Cursor(val message: SecureProtocol.Outbound, val created: Long, imageFrameLimit: Int) {
+        val packets = message.packets(imageFrameLimit)
         var index = 0
     }
     private val control = ArrayDeque<Cursor>()
     private val text = ArrayDeque<Cursor>()
     val isEmpty get() = control.isEmpty() && text.isEmpty()
-    fun add(message: SecureProtocol.Outbound, now: Long) {
+    fun add(message: SecureProtocol.Outbound, now: Long, imageFrameLimit: Int = 20) {
         check(control.size + text.size < 32) { "Queue full" }
-        (if (message.kind == SecureProtocol.TEXT) text else control).addLast(Cursor(message, now))
+        (if (SecureProtocol.isContent(message.kind)) text else control).addLast(Cursor(message, now, imageFrameLimit))
     }
     fun next(session: SecureSession): Item? {
         while (!isEmpty) {

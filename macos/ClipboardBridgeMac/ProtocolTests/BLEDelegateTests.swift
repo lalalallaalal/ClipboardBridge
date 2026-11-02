@@ -15,6 +15,7 @@ final class BLEDelegateTests: XCTestCase {
             #selector(CBPeripheralDelegate.peripheral(_:didUpdateNotificationStateFor:error:)),
             NSSelectorFromString("peripheral:didUpdateValueForCharacteristic:error:"),
             NSSelectorFromString("peripheral:didWriteValueForCharacteristic:error:"),
+            NSSelectorFromString("peripheralIsReadyToSendWriteWithoutResponse:"),
             #selector(CBPeripheralDelegate.peripheral(_:didModifyServices:))
         ]
         for callback in callbacks {

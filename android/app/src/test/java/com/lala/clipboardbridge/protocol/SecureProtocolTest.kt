@@ -13,21 +13,25 @@ class SecureProtocolTest {
         val sessions = arrayOf(mac, android)
         val texts = arrayOf(mutableListOf<String>(), mutableListOf<String>())
         val delivered = intArrayOf(0, 0)
+        val images = arrayOf(mutableListOf<ClipboardImage>(), mutableListOf<ClipboardImage>())
+        var frameLimit = 20
         var clock = 0L
         var dropAndroidReceipts = false
         fun events(side: Int, events: List<SecureSession.Event>) {
             events.forEach { e -> when (e) {
-                is SecureSession.Event.Send -> if (!(side == 1 && dropAndroidReceipts && e.message.kind == SecureProtocol.RECEIPT)) out[side].add(e.message, clock)
+                is SecureSession.Event.Send -> if (!(side == 1 && dropAndroidReceipts && e.message.kind == SecureProtocol.RECEIPT)) out[side].add(e.message, clock, frameLimit)
                 is SecureSession.Event.Text -> texts[side].add(e.text)
+                is SecureSession.Event.Image -> images[side].add(e.image)
                 is SecureSession.Event.Delivered -> delivered[side]++
                 SecureSession.Event.Authenticated -> Unit
+                is SecureSession.Event.Offer -> Unit
             } }
         }
         fun step(): Boolean {
             var progressed = false
             for (side in 0..1) {
                 val item = out[side].next(sessions[side]) ?: continue
-                assertTrue(item.bytes.size <= 20)
+                assertTrue(item.bytes.size <= if (item.kind == SecureProtocol.IMAGE) frameLimit else 20)
                 events(1 - side, sessions[1 - side].receive(SecureProtocol.decode(item.bytes), clock))
                 if (item.final) sessions[side].transportCompleted(item.id, clock)
                 clock++; progressed = true
@@ -41,6 +45,85 @@ class SecureProtocolTest {
     private fun transfer(session: SecureSession, message: SecureProtocol.Outbound, clock: Long = 0): List<SecureSession.Event> =
         message.packets().flatMap { session.receive(SecureProtocol.decode(it.encode()), clock) }
 
+    private fun image() = ClipboardImage(java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP4z8DwHwgbGMA0EAAAP9cIeY8TiooAAAAASUVORK5CYII="))
+    @Test fun onlyAuthenticatedImagePartsAllowWriteCommands() {
+        for (type in listOf(SecureProtocol.START, SecureProtocol.PART, SecureProtocol.FINISH, SecureProtocol.IMAGE_PART)) {
+            assertTrue(SecureProtocol.permitsWrite(type, true, false))
+            assertFalse(SecureProtocol.permitsWrite(type, false, false))
+            assertEquals(type == SecureProtocol.IMAGE_PART, SecureProtocol.permitsWrite(type, false, true))
+        }
+    }
+    @Test fun sharedImageBodyAndAuthenticatedDelivery() {
+        val image = image()
+        assertArrayEquals(hex("c23bdf14c04cf15cb20f371c858d1128503f39e73870ef8ae04476d31061842b"), SecureProtocol.hash(image.body()))
+        assertArrayEquals(hex("02040107006f000000"), SecureProtocol.aad(SecureProtocol.IMAGE, 1, 7, image.body().size + 28))
+        val link = connected(); link.frameLimit = 244
+        link.events(0, link.mac.sendImage(image, 0)); link.drain()
+        assertArrayEquals(image.png, link.images[1].single().png)
+        assertEquals(1, link.delivered[0]); assertFalse(link.mac.waitingForContent)
+    }
+    @Test fun maximumImageAllowsOppositeTextAndPrioritizesItsReceipt() {
+        val link = connected(); link.frameLimit = 244
+        val maximum = ClipboardImage(image().png.copyOf(ClipboardImage.MAX_BYTES))
+        link.events(0, link.mac.sendImage(maximum, link.clock))
+        link.events(1, link.android.sendText("opposite text", link.clock))
+        repeat(100) { if (link.delivered[1] == 0) link.step() }
+        assertEquals(1, link.delivered[1]); assertTrue(link.mac.waitingForContent)
+        link.drain()
+        assertArrayEquals(maximum.png, link.images[1].single().png); assertEquals(1, link.delivered[0])
+    }
+    @Test fun imagePacketSizesAndMaximumIndexAtSmallMtu() {
+        val message = SecureProtocol.Outbound(SecureProtocol.IMAGE, 7, ByteArray(SecureProtocol.MAX_ENVELOPE) { 7 })
+        val small = message.packets(20); val large = message.packets(244)
+        assertTrue(small.all { it.encode().size <= 20 }); assertEquals(244, large[1].encode().size)
+        assertTrue(large.size * 15 < small.size)
+        assertTrue(SecureProtocol.read16(small[small.size - 2].payload) < 65536)
+        assertEquals(SecureProtocol.IMAGE_PART, SecureProtocol.decode(large[1].encode()).type)
+        assertThrows(IllegalArgumentException::class.java) { SecureProtocol.Packet(SecureProtocol.PART, 7, ByteArray(15)) }
+    }
+    @Test fun imageRequiresAuthenticationMacDirectionAndSharesTextSlot() {
+        val image = image(); val link = connected()
+        assertThrows(IllegalStateException::class.java) { SecureSession(secret, 1).sendImage(image, 0) }
+        assertThrows(IllegalStateException::class.java) { link.android.sendImage(image, 0) }
+        link.events(0, link.mac.sendImage(image, 0))
+        assertThrows(IllegalStateException::class.java) { link.mac.sendText("busy", 0) }
+        assertThrows(IllegalStateException::class.java) { link.mac.sendImage(image, 0) }
+        link.drain(); link.events(0, link.mac.sendText("after image", link.clock)); link.drain()
+        assertEquals(listOf("after image"), link.texts[1])
+    }
+    @Test fun imageDuplicateRetryDoesNotCopyTwice() {
+        val link = connected(); link.frameLimit = 244; link.dropAndroidReceipts = true
+        link.events(0, link.mac.sendImage(image(), link.clock)); link.drain()
+        link.clock += 5000; link.dropAndroidReceipts = false
+        link.events(0, link.mac.poll(link.clock)); link.drain()
+        assertEquals(1, link.images[1].size); assertEquals(1, link.delivered[0])
+    }
+    @Test fun imageRejectsReorderedWrongKindAndTamperedChunks() {
+        val link = connected(); val message = (link.mac.sendImage(image(), 0).single() as SecureSession.Event.Send).message
+        link.android.receive(message.packets(244).first(), 0)
+        assertThrows(IllegalArgumentException::class.java) { link.android.receive(SecureProtocol.Packet(SecureProtocol.PART, message.id, byteArrayOf(0, 0, 1)), 0) }
+        assertThrows(IllegalArgumentException::class.java) { link.android.receive(SecureProtocol.Packet(SecureProtocol.IMAGE_PART, message.id, byteArrayOf(1, 0, 1)), 0) }
+        val tampered = message.envelope.copyOf().also { it[20] = (it[20].toInt() xor 1).toByte() }
+        val fresh = connected()
+        assertThrows(IllegalArgumentException::class.java) { transfer(fresh.android, SecureProtocol.Outbound(SecureProtocol.IMAGE, message.id + 1, tampered)) }
+        assertThrows(IllegalArgumentException::class.java) { transfer(link.mac, SecureProtocol.Outbound(SecureProtocol.IMAGE, 70, message.envelope)) }
+    }
+
+    @Test fun authenticatedLanOfferUsesControlReceiptWithoutClipboardDelivery() {
+        val link = connected()
+        val offer = LanOffer(byteArrayOf(-64,-88,1,12), 4242, ByteArray(32) { it.toByte() }, ByteArray(32) { (it + 32).toByte() })
+        assertThrows(IllegalStateException::class.java) { link.mac.sendLanOffer(offer, 0) }
+        assertThrows(IllegalStateException::class.java) { SecureSession(secret, 2).sendLanOffer(offer, 0) }
+        val message = (link.android.sendLanOffer(offer, link.clock).single() as SecureSession.Event.Send).message
+        assertTrue(link.android.waitingForOffer)
+        val events = transfer(link.mac, message)
+        assertArrayEquals(offer.body(), events.filterIsInstance<SecureSession.Event.Offer>().single().offer.body())
+        for (event in events.filterIsInstance<SecureSession.Event.Send>()) {
+            assertFalse(transfer(link.android, event.message).any { it is SecureSession.Event.Delivered })
+        }
+        assertFalse(link.android.waitingForOffer)
+        assertThrows(IllegalStateException::class.java) { transfer(link.android, message) }
+    }
     @Test fun sharedCryptoAndFrameVectors() {
         val key = SecureProtocol.deriveKey(secret, ByteArray(16) { (16 + it).toByte() }, ByteArray(16) { (32 + it).toByte() })
         assertArrayEquals(hex("df3fa177f5dd2a5dcd583ef0095e21c7550b9f1b141c5dd7f6a1551f6ca47035"), key)
@@ -72,7 +155,7 @@ class SecureProtocolTest {
         val text = "한글🙂\nclipboard text — ".repeat(40)
         link.events(0, link.mac.sendText(text, link.clock)); link.drain()
         assertEquals(listOf(text), link.texts[1]); assertEquals(1, link.delivered[0])
-        assertFalse(link.mac.waitingForText)
+        assertFalse(link.mac.waitingForContent)
     }
     @Test fun wrongSecretCannotAuthenticate() {
         val link = Link(secret, ByteArray(16) { 7 })
@@ -95,7 +178,7 @@ class SecureProtocolTest {
         link.events(1, link.android.sendText("short", link.clock))
         repeat(100) { if (link.delivered[1] == 0) link.step() }
         assertEquals(1, link.delivered[1]) // Receipt bypasses the still-running large text.
-        assertTrue(link.mac.waitingForText)
+        assertTrue(link.mac.waitingForContent)
         link.drain()
         assertEquals(listOf(large), link.texts[1]); assertEquals(listOf("short"), link.texts[0])
         assertEquals(1, link.delivered[0])
@@ -111,7 +194,7 @@ class SecureProtocolTest {
         val link = connected(); link.dropAndroidReceipts = true
         val original = (link.mac.sendText("one delivery", link.clock).single() as SecureSession.Event.Send).message
         link.events(0, listOf(SecureSession.Event.Send(original))); link.drain()
-        assertTrue(link.mac.waitingForText)
+        assertTrue(link.mac.waitingForContent)
         link.clock += 5000
         val retry = (link.mac.poll(link.clock).single() as SecureSession.Event.Send).message
         assertArrayEquals(original.envelope, retry.envelope)
@@ -178,7 +261,7 @@ class SecureProtocolTest {
         assertThrows(IllegalArgumentException::class.java) {
             transfer(link.mac, SecureProtocol.Outbound(3, 99, encrypted), link.clock)
         }
-        assertTrue(link.mac.waitingForText)
+        assertTrue(link.mac.waitingForContent)
     }
     @Test fun boundsQueuesAssembliesAndRejectsEvictedReplays() {
         val link = connected()
@@ -223,6 +306,6 @@ class SecureProtocolTest {
         assertTrue(transfer(link.mac, receipt, link.clock).isEmpty())
         link.mac.transportCompleted(sent.id, link.clock)
         assertTrue(link.mac.poll(link.clock + 10000).isEmpty())
-        assertFalse(link.mac.waitingForText)
+        assertFalse(link.mac.waitingForContent)
     }
 }

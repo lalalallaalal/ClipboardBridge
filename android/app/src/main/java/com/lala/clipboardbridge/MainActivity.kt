@@ -29,6 +29,14 @@ class MainActivity : ComponentActivity() {
     private val ble by lazy { (application as ClipboardBridgeApplication).ble }
     private var visible = false
     private var showCode by mutableStateOf(false)
+    private var startAfterLanPermission = false
+    private val lanPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (visible) {
+            if (ble.state.receiverRunning) ble.retryLan()
+            else if (startAfterLanPermission) requestBluetoothStart()
+        }
+        startAfterLanPermission = false
+    }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Refusing notification visibility does not refuse the already-granted BLE permission.
         if (visible) startReceiver()
@@ -61,8 +69,12 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.padding(padding).padding(24.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text("ClipboardBridge", style = MaterialTheme.typography.headlineMedium)
-                        Text("S23 ↔ Mac · 암호화된 텍스트 공유")
-                        Text(state.status, style = MaterialTheme.typography.titleMedium)
+                        Text("S23 ↔ Mac · 암호화된 클립보드 공유")
+                        Text(if (state.lanConnected) "고속 연결됨 — 클립보드 수신 가능" else state.status, style = MaterialTheme.typography.titleMedium)
+                        Text(state.lanStatus)
+                        if (Build.VERSION.SDK_INT >= 37 && !ble.hasLanPermission()) {
+                            OutlinedButton(onClick = { lanPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }) { Text("LAN 권한 허용") }
+                        }
                         if (!state.receiverRunning) {
                             Button(onClick = {
                                 if (state.hasPairing) confirmNew = true else { showCode = false; ble.generatePairing() }
@@ -85,21 +97,26 @@ class MainActivity : ComponentActivity() {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Switch(checked = state.automaticCopy, onCheckedChange = ble::setAutomaticCopy)
-                            Text("받은 텍스트 자동 복사")
+                            Text("받은 내용 자동 복사")
                         }
-                        Text("켜면 앞으로 받는 Mac 텍스트를 자동으로 클립보드에 넣습니다. 잠겨 있으면 잠금을 푼 뒤 반영합니다.")
+                        Text("켜면 앞으로 받는 Mac 텍스트·이미지를 자동으로 클립보드에 넣습니다. 잠겨 있으면 잠금을 푼 뒤 반영합니다.")
                         HorizontalDivider()
                         Text("클립보드 공유 · $alias", style = MaterialTheme.typography.titleMedium)
                         Text("Mac에서 자동 보내기를 켜면 폰의 다른 앱에서도 바로 붙여넣을 수 있습니다. 폰 → Mac은 이 화면에서 보내기를 눌러 주세요.")
                         Button(onClick = ble::sendClipboard, enabled = state.authenticated && !state.waiting) { Text("클립보드 보내기") }
-                        Button(onClick = ble::copyReceived, enabled = state.authenticated && state.receivedBytes > 0) { Text("받은 내용 복사") }
+                        Button(onClick = ble::copyReceived, enabled = (state.authenticated || state.lanConnected) && state.receivedBytes > 0) { Text("받은 내용 복사") }
                         if (state.waiting) { LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth()) }
+                        state.incomingImageProgress?.let { value ->
+                            Text("이미지 받는 중 · ${(value * 100).toInt()}%")
+                            LinearProgressIndicator(progress = { value }, modifier = Modifier.fillMaxWidth())
+                        }
                         Text("보냄 ${state.sent} · 전달 확인 ${state.delivered} · 수신 ${state.received}")
-                        Text("받은 텍스트: ${state.receivedBytes}바이트")
+                        Text("받은 ${state.receivedKind}: ${state.receivedBytes}바이트")
                         Text(state.delivery)
                         Text(state.copyStatus)
-                        Text("일반 텍스트 최대 64 KiB. 다른 앱으로 전환해도 수신을 유지합니다. 앱이나 알림에서 수신을 중지할 수 있습니다.")
+                        Text("텍스트 최대 64 KiB · Mac에서 받는 LAN 이미지 한 장 최대 8 MiB / 16MP. 이미지 붙여넣기는 지원하는 앱에서 사용하세요. 다른 앱으로 전환해도 수신을 유지합니다. 앱이나 알림에서 수신을 중지할 수 있습니다.")
                         Text(state.diagnostic, style = MaterialTheme.typography.bodySmall)
+                        if (state.lanDiagnostic.isNotEmpty()) Text(state.lanDiagnostic, style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = {
                             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
                         }) { Text("앱 권한 설정") }
@@ -126,7 +143,14 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         ble.setUiFocused(visible && hasFocus)
     }
-    private fun requestStart() { if (ble.hasPermissions()) startWithBluetooth() else permissions.launch(ble.requiredPermissions()) }
+    private fun requestStart() {
+        if (Build.VERSION.SDK_INT >= 37 && !ble.hasLanPermission() && !getPreferences(MODE_PRIVATE).getBoolean("lanAsked", false)) {
+            getPreferences(MODE_PRIVATE).edit { putBoolean("lanAsked", true) }
+            startAfterLanPermission = true
+            lanPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else requestBluetoothStart()
+    }
+    private fun requestBluetoothStart() { if (ble.hasPermissions()) startWithBluetooth() else permissions.launch(ble.requiredPermissions()) }
     private fun startWithBluetooth() {
         try {
             if (ble.isBluetoothEnabled()) requestReceiver() else enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))

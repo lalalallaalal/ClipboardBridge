@@ -1,0 +1,239 @@
+package com.lala.clipboardbridge.lan
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.*
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import com.lala.clipboardbridge.protocol.*
+import java.io.DataInputStream
+import java.io.IOException
+import java.math.BigInteger
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.spec.ECGenParameterSpec
+import java.util.Date
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.*
+import javax.security.auth.x500.X500Principal
+
+/** App-private TLS listener. Main owns lifecycle; one worker bounds accept/read/handshake work. */
+class LanServer(private val context: Context,
+    private val stateChanged: (Boolean, String) -> Unit,
+    private val offerChanged: (LanOffer?) -> Unit,
+    private val payload: (Int, ByteArray) -> Int,
+    private val diagnostic: (String) -> Unit) {
+    private val main = Handler(Looper.getMainLooper())
+    private val network = context.getSystemService(ConnectivityManager::class.java)
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "ClipboardBridge-LAN").apply { isDaemon = true } }
+    @Volatile private var epoch = 0
+    @Volatile private var listener: SSLServerSocket? = null
+    @Volatile private var socket: SSLSocket? = null
+    @Volatile private var activeEpoch = -1
+    @Volatile private var permit: LanTicket? = null
+    private var bound: Pair<Network, Inet4Address>? = null
+    private var endpoint: Triple<ByteArray, Int, ByteArray>? = null
+    private var running = false
+    private var protocolStage = "TLS"
+    private var registered = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { main.post { refresh() } }
+        override fun onLost(network: Network) { main.post { refresh() } }
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) { main.post { refresh() } }
+    }
+    private val renew = object : Runnable {
+        override fun run() {
+            if (!running) return
+            refresh(); publishOffer()
+            main.postDelayed(this, 15000)
+        }
+    }
+    val connected: Boolean get() = running && activeEpoch == epoch
+    fun hasPermission(): Boolean = Build.VERSION.SDK_INT < 37 ||
+        context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+
+    fun start() {
+        if (!running) {
+            running = true
+            try {
+                network.registerNetworkCallback(NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET).build(), networkCallback)
+                registered = true
+            } catch (_: RuntimeException) { stateChanged(false, "LAN 네트워크 상태를 확인하지 못했습니다.") }
+            main.post(renew)
+        } else refresh()
+    }
+    fun stop() {
+        running = false; main.removeCallbacks(renew)
+        if (registered) { network.unregisterNetworkCallback(networkCallback); registered = false }
+        closeTransport()
+        stateChanged(false, "LAN 수신 중지됨")
+    }
+    private fun closeTransport() {
+        epoch++; activeEpoch = -1; permit = null; endpoint = null; bound = null
+        try { socket?.close() } catch (_: IOException) { }
+        try { listener?.close() } catch (_: IOException) { }
+        socket = null; listener = null
+        offerChanged(null)
+    }
+    private fun refresh() {
+        if (!running) return
+        if (!hasPermission()) {
+            if (bound != null) closeTransport()
+            stateChanged(false, "LAN 권한이 필요합니다. 앱에서 로컬 네트워크 접근을 허용해 주세요.")
+            return
+        }
+        val candidate = network.allNetworks.asSequence().filter { n ->
+            network.getNetworkCapabilities(n)?.let { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) } == true
+        }.mapNotNull { n -> network.getLinkProperties(n)?.linkAddresses?.map { it.address }
+            ?.filterIsInstance<Inet4Address>()?.firstOrNull { !it.isLoopbackAddress && !it.isAnyLocalAddress && !it.isMulticastAddress }
+            ?.let { n to it } }.firstOrNull()
+        if (candidate != null && candidate == bound) return
+        closeTransport()
+        if (candidate == null) { stateChanged(false, "LAN 대기 — 같은 공유기의 Wi-Fi 또는 유선랜에 연결해 주세요."); return }
+        bound = candidate
+        val attempt = epoch
+        stateChanged(false, "LAN 보안 서버 준비 중")
+        worker.execute {
+            var host: SSLServerSocket? = null
+            try {
+                if (attempt != epoch) return@execute
+                val (tls, fingerprint) = identity()
+                host = tls.serverSocketFactory.createServerSocket() as SSLServerSocket
+                host.enabledProtocols = arrayOf("TLSv1.3")
+                host.reuseAddress = true
+                host.bind(InetSocketAddress(candidate.second, 0), 2)
+                host.soTimeout = 1000
+                if (attempt != epoch) return@execute
+                listener = host
+                val port = host.localPort
+                main.post {
+                    if (attempt == epoch && running) {
+                        endpoint = Triple(candidate.second.address, port, fingerprint)
+                        stateChanged(false, "LAN 연결 대기 — BLE 인증 후 자동 연결합니다.")
+                        publishOffer()
+                    }
+                }
+                while (attempt == epoch) {
+                    val client = try { host.accept() as SSLSocket } catch (_: java.net.SocketTimeoutException) { continue }
+                    socket = client
+                    try { serve(client, attempt) } catch (error: Exception) {
+                        val reason = Regex("[A-Z_]*(?:SIGNATURE|CERTIFICATE|PROTOCOL|CIPHER)[A-Z_]*").findAll(error.message ?: "").map { it.value }.distinct().take(3).joinToString("/")
+                        val summary = "LAN $protocolStage: ${error.javaClass.simpleName} $reason"
+                        main.post { if (attempt == epoch) diagnostic(summary) }
+                    }
+                    finally {
+                        try { client.close() } catch (_: IOException) { }
+                        if (socket === client) socket = null
+                        val wasAuthenticated = activeEpoch == attempt
+                        if (wasAuthenticated) activeEpoch = -1
+                        main.post {
+                            if (attempt == epoch && running) {
+                                if (wasAuthenticated) permit = null
+                                stateChanged(false, "LAN 재연결 대기")
+                                publishOffer()
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                main.post {
+                    if (attempt == epoch && running) {
+                        bound = null; endpoint = null; permit = null
+                        offerChanged(null)
+                        stateChanged(false, "LAN 서버를 열지 못했습니다. 네트워크와 권한을 확인해 주세요.")
+                    }
+                }
+            } finally { try { host?.close() } catch (_: IOException) { } }
+        }
+    }
+    private fun publishOffer() {
+        val target = endpoint ?: return
+        if (connected || !running) return
+        if (permit?.let { SystemClock.elapsedRealtime() < it.expires } == true) return
+        val offer = LanOffer(target.first, target.second, target.third, SecureProtocol.randomBytes(32))
+        permit = LanTicket(offer, SystemClock.elapsedRealtime() + 60000)
+        offerChanged(offer)
+    }
+    private fun serve(client: SSLSocket, attempt: Int) {
+        client.soTimeout = 5000; client.tcpNoDelay = true
+        protocolStage = "TLS"
+        client.startHandshake()
+        val input = DataInputStream(client.inputStream)
+        fun write(kind: Int, id: Long, bytes: ByteArray = byteArrayOf()) {
+            client.outputStream.write(LanProtocol.Header(kind, id, bytes.size).bytes())
+            client.outputStream.write(bytes); client.outputStream.flush()
+        }
+        protocolStage = "HELLO"
+        val hello = LanProtocol.read(input, setOf(LanProtocol.HELLO))
+        require(hello.first.kind == LanProtocol.HELLO)
+        protocolStage = "TOKEN"
+        val ticket = checkNotNull(permit)
+        require(attempt == epoch && ticket.accept(hello.second, SystemClock.elapsedRealtime()))
+        permit = null; activeEpoch = attempt
+        client.soTimeout = 120000
+        main.post { if (attempt == epoch) { offerChanged(null); stateChanged(true, "LAN 보안 연결됨") } }
+        write(LanProtocol.WELCOME, 0)
+        protocolStage = "DATA"
+        var nextId = 1L
+        while (attempt == epoch) {
+            val (header, bytes) = LanProtocol.read(input, setOf(LanProtocol.PROBE, LanProtocol.IMAGE, LanProtocol.TEXT, LanProtocol.PING))
+            if (header.kind == LanProtocol.PING) { write(LanProtocol.PONG, 0); continue }
+            require(header.kind in listOf(LanProtocol.PROBE, LanProtocol.IMAGE, LanProtocol.TEXT) && header.id == nextId)
+            nextId++
+            val status = if (header.kind == LanProtocol.PROBE) 0 else {
+                val done = CountDownLatch(1); var result: Int? = null
+                main.post {
+                    try { if (attempt == epoch && running) result = payload(header.kind, bytes) }
+                    catch (_: Exception) { /* Invalid files fail without a receipt. */ }
+                    finally { done.countDown() }
+                }
+                check(done.await(10, TimeUnit.SECONDS))
+                checkNotNull(result)
+            }
+            require(attempt == epoch)
+            write(LanProtocol.RECEIPT, header.id, byteArrayOf(status.toByte()) + SecureProtocol.hash(bytes))
+        }
+    }
+    private fun identity(): Pair<SSLContext, ByteArray> {
+        val alias = "ClipboardBridge.LAN.TLS.v2"
+        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (!keys.containsAlias(alias)) {
+            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
+                initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                    // TLS computes its digest before requesting the keystore signature.
+                    .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384)
+                    .setCertificateSubject(X500Principal("CN=ClipboardBridge LAN"))
+                    .setCertificateSerialNumber(BigInteger.ONE)
+                    .setCertificateNotBefore(Date(System.currentTimeMillis() - 86400000L))
+                    .setCertificateNotAfter(Date(System.currentTimeMillis() + 315360000000L)).build())
+                generateKeyPair()
+            }
+        }
+        // Choose only this app's LAN identity, never an unrelated keystore entry.
+        val certificate = keys.getCertificateChain(alias).map { it as java.security.cert.X509Certificate }.toTypedArray()
+        val key = keys.getKey(alias, null) as java.security.PrivateKey
+        val manager = object : X509ExtendedKeyManager() {
+            override fun getCertificateChain(name: String?) = if (name == alias) certificate else null
+            override fun getPrivateKey(name: String?) = if (name == alias) key else null
+            override fun getServerAliases(type: String?, issuers: Array<out java.security.Principal>?) = if (type?.startsWith("EC") == true) arrayOf(alias) else null
+            override fun chooseServerAlias(type: String?, issuers: Array<out java.security.Principal>?, socket: java.net.Socket?) = getServerAliases(type, issuers)?.firstOrNull()
+            override fun chooseEngineServerAlias(type: String?, issuers: Array<out java.security.Principal>?, engine: SSLEngine?) = getServerAliases(type, issuers)?.firstOrNull()
+            override fun getClientAliases(type: String?, issuers: Array<out java.security.Principal>?) = null
+            override fun chooseClientAlias(types: Array<out String>?, issuers: Array<out java.security.Principal>?, socket: java.net.Socket?) = null
+        }
+        val tls = SSLContext.getInstance("TLSv1.3").apply { init(arrayOf<KeyManager>(manager), null, null) }
+        return tls to SecureProtocol.hash(keys.getCertificate(alias).encoded)
+    }
+}

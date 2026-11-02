@@ -7,6 +7,12 @@
 
 import SwiftUI
 import AppKit
+
+@MainActor
+final class BridgeAppDelegate: NSObject, NSApplicationDelegate {
+    let model = BridgeAppModel()
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        model.start()
         if !model.ble.autoConnectionEnabled || !model.ble.hasPairing { model.showSettings() }
     }
     func applicationWillTerminate(_ notification: Notification) { model.shutdown() }
@@ -31,7 +37,7 @@ private struct BridgeMenu: View {
     @ObservedObject var model: BridgeAppModel
     @ObservedObject var ble: BLECentralManager
     var body: some View {
-        Text(ble.status)
+        Text(ble.lanReady ? "LAN 고속 연결됨" : ble.status)
         Divider()
         Toggle("자동 연결", isOn: Binding(get: { ble.autoConnectionEnabled }, set: ble.setAutoConnection))
         Toggle("Mac 자동 보내기", isOn: Binding(get: { ble.autoForwardEnabled }, set: ble.setAutoForward))

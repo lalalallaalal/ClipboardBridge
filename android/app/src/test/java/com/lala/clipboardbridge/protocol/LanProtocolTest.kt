@@ -1,0 +1,55 @@
+package com.lala.clipboardbridge.protocol
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.io.EOFException
+
+class LanProtocolTest {
+    @Test fun ticketRejectsWrongExpiredAndReusedToken() {
+        val offer = LanOffer(byteArrayOf(10,0,0,2), 4242, ByteArray(32), ByteArray(32) { 7 })
+        val ticket = LanTicket(offer, 1000)
+        assertFalse(ticket.accept(ByteArray(32) { 8 }, 1))
+        assertTrue(ticket.accept(ByteArray(32) { 7 }, 999))
+        assertFalse(ticket.accept(ByteArray(32) { 7 }, 999))
+        assertFalse(LanTicket(offer, 1000).accept(ByteArray(32) { 7 }, 1000))
+    }
+    @Test fun sharedHeaderVectorAndUnsignedId() {
+        val header = LanProtocol.Header(LanProtocol.IMAGE, 0x89abcdefL, 1048576)
+        assertArrayEquals(byteArrayOf(67,66,76,49,4,-17,-51,-85,-119,0,0,16,0), header.bytes())
+        assertEquals(header, LanProtocol.header(header.bytes()))
+    }
+    @Test fun rejectsMalformedFramesBeforeAllocation() {
+        val header = LanProtocol.Header(LanProtocol.IMAGE, 1, 33).bytes()
+        assertThrows(IllegalArgumentException::class.java) { LanProtocol.header(header.copyOf(12)) }
+        assertThrows(IllegalArgumentException::class.java) { LanProtocol.header(header.copyOf().also { it[0] = 0 }) }
+        assertThrows(IllegalArgumentException::class.java) { LanProtocol.header(header.copyOf().also { it[4] = 99 }) }
+        assertThrows(IllegalArgumentException::class.java) { LanProtocol.Header(LanProtocol.IMAGE, 0, 33) }
+        assertThrows(IllegalArgumentException::class.java) { LanProtocol.Header(LanProtocol.IMAGE, 1, LanProtocol.MAX_IMAGE + 1) }
+        assertThrows(IllegalArgumentException::class.java) { LanProtocol.Header(LanProtocol.PROBE, 1, LanProtocol.MAX_PROBE + 1) }
+        val unauthenticated = DataInputStream(ByteArrayInputStream(LanProtocol.Header(LanProtocol.IMAGE, 1, LanProtocol.MAX_IMAGE).bytes()))
+        assertThrows(IllegalArgumentException::class.java) { LanProtocol.read(unauthenticated, setOf(LanProtocol.HELLO)) }
+    }
+    @Test fun fragmentedAndTruncatedStream() {
+        val bytes = ByteArray(4096) { it.toByte() }
+        val header = LanProtocol.Header(LanProtocol.PROBE, 1, bytes.size)
+        val fragmenting = object : ByteArrayInputStream(header.bytes() + bytes) {
+            override fun read(buffer: ByteArray, offset: Int, length: Int) = super.read(buffer, offset, minOf(length, 3))
+        }
+        val result = LanProtocol.read(DataInputStream(fragmenting), setOf(LanProtocol.PROBE))
+        assertEquals(header, result.first); assertArrayEquals(bytes, result.second)
+        assertThrows(EOFException::class.java) {
+            LanProtocol.read(DataInputStream(ByteArrayInputStream(header.bytes() + bytes.copyOf(10))), setOf(LanProtocol.PROBE))
+        }
+    }
+    @Test fun offerRoundTripAndBounds() {
+        val bytes = byteArrayOf(1,-64,-88,1,12) + SecureProtocol.u16(4242) + ByteArray(32) { it.toByte() } + ByteArray(32) { (it + 32).toByte() }
+        val offer = LanOffer.decode(bytes)
+        assertArrayEquals(bytes, offer.body()); assertEquals(4242, offer.port)
+        for (invalid in listOf(0,127,224,255)) assertThrows(IllegalArgumentException::class.java) {
+            LanOffer.decode(bytes.copyOf().also { it[1] = invalid.toByte() })
+        }
+        assertThrows(IllegalArgumentException::class.java) { LanOffer.decode(bytes.copyOf(70)) }
+    }
+}

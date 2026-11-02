@@ -1,0 +1,55 @@
+import XCTest
+@testable import ClipboardBridgeProtocol
+
+final class LanProtocolTests: XCTestCase {
+    func testSharedHeaderVectorAndUnsignedID() throws {
+        let header = try LanProtocol.Header(kind: .image, id: 0x89ABCDEF, length: 1_048_576)
+        XCTAssertEqual(header.bytes, Data([67,66,76,49,4,239,205,171,137,0,0,16,0]))
+        let decoded = try LanProtocol.Header(bytes: header.bytes)
+        XCTAssertEqual(decoded.id, 0x89ABCDEF); XCTAssertEqual(decoded.length, 1_048_576)
+    }
+    func testRejectsUnknownTruncatedOverflowAndWrongIDs() throws {
+        let header = try LanProtocol.Header(kind: .image, id: 1, length: 33).bytes
+        XCTAssertThrowsError(try LanProtocol.Header(bytes: Data(header.dropLast())))
+        var bad = header; bad[0] = 0
+        XCTAssertThrowsError(try LanProtocol.Header(bytes: bad))
+        bad = header; bad[4] = 99
+        XCTAssertThrowsError(try LanProtocol.Header(bytes: bad))
+        bad = header; bad.replaceSubrange(9..<13, with: [255,255,255,255])
+        XCTAssertThrowsError(try LanProtocol.Header(bytes: bad))
+        XCTAssertThrowsError(try LanProtocol.Header(kind: .image, id: 0, length: 33))
+        XCTAssertThrowsError(try LanProtocol.Header(kind: .hello, id: 1, length: 32))
+        XCTAssertThrowsError(try LanProtocol.Header(kind: .receipt, id: 1, length: 32))
+        XCTAssertThrowsError(try LanProtocol.Header(kind: .probe, id: 1, length: LanProtocol.maxProbe + 1))
+        XCTAssertThrowsError(try LanProtocol.Header(kind: .image, id: 1, length: LanProtocol.maxImage + 1))
+    }
+    func testOfferRoundTripAndBounds() throws {
+        let bytes = Data([1,192,168,1,12]) + SecureProtocol.u16(4242) + Data(0..<32) + Data(32..<64)
+        let offer = try LanOffer(body: bytes)
+        XCTAssertEqual(offer.body, bytes); XCTAssertEqual(offer.host, "192.168.1.12"); XCTAssertEqual(offer.port, 4242)
+        XCTAssertEqual(offer.certificateHash, Data(0..<32)); XCTAssertEqual(offer.token, Data(32..<64))
+        for first in [0,127,224,255] {
+            var invalid = bytes; invalid[1] = UInt8(first)
+            XCTAssertThrowsError(try LanOffer(body: invalid))
+        }
+        XCTAssertThrowsError(try LanOffer(body: Data(bytes.dropLast())))
+        var invalid = bytes; invalid[5] = 0; invalid[6] = 0
+        XCTAssertThrowsError(try LanOffer(body: invalid))
+    }
+    func testReceiptRequiresExactBodyDigestAndKnownCopyStatus() throws {
+        let digest = SecureProtocol.hash(Data("public fixture".utf8))
+        for status in UInt8(0)...3 { XCTAssertEqual(try LanProtocol.receipt(Data([status]) + digest, digest: digest), status) }
+        XCTAssertThrowsError(try LanProtocol.receipt(Data([4]) + digest, digest: digest))
+        XCTAssertThrowsError(try LanProtocol.receipt(Data([1]) + Data(repeating: 0, count: 32), digest: digest))
+    }
+    func testImagesWaitForLANWithoutDroppingNewestAndFastDebounce() throws {
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP4z8DwHwgbGMA0EAAAP9cIeY8TiooAAAAASUVORK5CYII=")!
+        let image = try ClipboardImage(png: png)
+        var buffer = ClipboardForwarder(); buffer.arm(changeCount: 0)
+        buffer.observe(changeCount: 1, image: image, now: 0)
+        XCTAssertNil(buffer.takeItem(now: 1, canSend: true, imagesAllowed: false))
+        XCTAssertEqual(buffer.takeItem(now: 1, canSend: true, imagesAllowed: true), .image(image))
+        _ = buffer.observe(changeCount: 2, text: "new", now: 2)
+        XCTAssertEqual(buffer.takeItem(now: 2.1, canSend: true, debounce: 0.05), .text("new"))
+    }
+}
