@@ -1,5 +1,28 @@
 # ClipboardBridge architecture — encrypted clipboard sharing
 
+## Shared history — 2026-11-02
+
+Both apps now retain actual shared text/images in encrypted local history,
+newest-first by local date/time. Sender entries are added only on authenticated
+delivery; receiver entries follow validation/acceptance. Connection failure,
+pending local copies and control/probe messages do not create entries. Existing
+protocol deduplication prevents retry duplicates. See [history v1](shared-history-v1.md).
+
+Retention is 7 days / 100 entries / 128 MiB of encrypted files. Users can disable
+future retention, copy offline, resend through supported current transports and
+delete locally. Per-record AES-256-GCM covers all metadata, thumbnail and payload,
+binding version/UUID in AAD. A distinct device-only Keychain/Keystore key protects
+history; data is excluded from backups. Serial background work bounds pending
+record writes at 8 and does not delay network delivery on disk I/O. A lost key or
+unreadable file never triggers plaintext fallback or silent key replacement.
+
+History persists across disconnect, pairing changes and restart until expiration
+or explicit deletion. Current clipboard URI files remain a separate short-lived
+cache. History copy does not echo automatically, and resend creates a new share.
+Records/deletions are not synchronized: each device assigns its own stable UUID
+and local event time. No BLE/LAN wire change was needed. Android history sends
+text through the existing focused BLE path; reverse image sharing remains future work.
+
 ## Current high-speed path — 2026-11-02
 
 The approved implementation now uses authenticated BLE to bootstrap a persistent
@@ -42,7 +65,7 @@ automatic Mac → Android text/image sharing, with application pairing and authe
 encryption. Android reception continues in a user-started foreground service.
 The committed fixed-Hello baseline is
 `408d4a4`; its v1 codecs/tests remain as regression coverage. Both installed apps
-must be updated to v2 together. The app keeps no clipboard history and supports
+must be updated to v2 together. The app keeps bounded encrypted shared history and supports
 one trusted peer. Android → Mac
 retains an explicit send action. Mac supports login launch, a menu-bar lifetime
 and opt-in automatic peer selection/reconnection. See

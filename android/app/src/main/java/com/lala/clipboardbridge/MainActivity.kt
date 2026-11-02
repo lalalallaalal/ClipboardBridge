@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.core.content.edit
+import com.lala.clipboardbridge.history.HistoryPanel
 import com.lala.clipboardbridge.ble.BleReceiverService
 import com.lala.clipboardbridge.ui.theme.ClipboardBridgeTheme
 
@@ -56,6 +57,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             ClipboardBridgeTheme {
                 val state = ble.state
+                var historyTab by rememberSaveable { mutableStateOf(false) }
                 var confirmNew by remember { mutableStateOf(false) }
                 var confirmForget by remember { mutableStateOf(false) }
                 var alias by rememberSaveable { mutableStateOf("내 Mac") }
@@ -68,58 +70,67 @@ class MainActivity : ComponentActivity() {
                 Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
                     Column(Modifier.padding(padding).padding(24.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text("ClipboardBridge", style = MaterialTheme.typography.headlineMedium)
-                        Text("S23 ↔ Mac · 암호화된 클립보드 공유")
-                        Text(if (state.lanConnected) "고속 연결됨 — 클립보드 수신 가능" else state.status, style = MaterialTheme.typography.titleMedium)
-                        Text(state.lanStatus)
-                        if (Build.VERSION.SDK_INT >= 37 && !ble.hasLanPermission()) {
-                            OutlinedButton(onClick = { lanPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }) { Text("LAN 권한 허용") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TextButton(onClick = { historyTab = false }) { Text(if (historyTab) "공유" else "● 공유") }
+                            TextButton(onClick = { historyTab = true; ble.history.refresh() }) { Text(if (historyTab) "● 공유 기록" else "공유 기록") }
                         }
-                        if (!state.receiverRunning) {
-                            Button(onClick = {
-                                if (state.hasPairing) confirmNew = true else { showCode = false; ble.generatePairing() }
-                            }) { Text("새 연결 코드 만들기") }
-                            if (state.hasPairing) {
-                                OutlinedButton(onClick = { showCode = !showCode }) { Text(if (showCode) "코드 숨기기" else "코드 보기") }
-                                if (showCode) {
-                                    Text(ble.pairingCode(), fontFamily = FontFamily.Monospace)
-                                    Text("이 코드를 Mac에 한 번 입력하세요. 코드는 다른 사람에게 공유하지 마세요.")
-                                }
-                                TextButton(onClick = { confirmForget = true }) { Text("연결 코드 삭제") }
+                        if (historyTab) {
+                            HistoryPanel(ble.history, state.authenticated && !state.waiting,
+                                "${state.copyStatus} · ${state.delivery}", ble::copyHistory, ble::resendHistory)
+                        } else {
+                            Text("ClipboardBridge", style = MaterialTheme.typography.headlineMedium)
+                            Text("S23 ↔ Mac · 암호화된 클립보드 공유")
+                            Text(if (state.lanConnected) "고속 연결됨 — 클립보드 수신 가능" else state.status, style = MaterialTheme.typography.titleMedium)
+                            Text(state.lanStatus)
+                            if (Build.VERSION.SDK_INT >= 37 && !ble.hasLanPermission()) {
+                                OutlinedButton(onClick = { lanPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }) { Text("LAN 권한 허용") }
                             }
+                            if (!state.receiverRunning) {
+                                Button(onClick = {
+                                    if (state.hasPairing) confirmNew = true else { showCode = false; ble.generatePairing() }
+                                }) { Text("새 연결 코드 만들기") }
+                                if (state.hasPairing) {
+                                    OutlinedButton(onClick = { showCode = !showCode }) { Text(if (showCode) "코드 숨기기" else "코드 보기") }
+                                    if (showCode) {
+                                        Text(ble.pairingCode(), fontFamily = FontFamily.Monospace)
+                                        Text("이 코드를 Mac에 한 번 입력하세요. 코드는 다른 사람에게 공유하지 마세요.")
+                                    }
+                                    TextButton(onClick = { confirmForget = true }) { Text("연결 코드 삭제") }
+                                }
+                            }
+                            OutlinedTextField(value = alias, onValueChange = { alias = it.take(40) }, label = { Text("상대 기기 별명") }, singleLine = true)
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Button(onClick = { showCode = false; requestStart() }, enabled = !state.receiverRunning && state.hasPairing,
+                                    modifier = Modifier.weight(2f)) { Text("백그라운드 수신 시작") }
+                                OutlinedButton(onClick = { BleReceiverService.stop(this@MainActivity) }, enabled = state.receiverRunning,
+                                    modifier = Modifier.weight(1f)) { Text("수신 중지") }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Switch(checked = state.automaticCopy, onCheckedChange = ble::setAutomaticCopy)
+                                Text("받은 내용 자동 복사")
+                            }
+                            Text("켜면 앞으로 받는 Mac 텍스트·이미지를 자동으로 클립보드에 넣습니다. 잠겨 있으면 잠금을 푼 뒤 반영합니다.")
+                            HorizontalDivider()
+                            Text("클립보드 공유 · $alias", style = MaterialTheme.typography.titleMedium)
+                            Text("Mac에서 자동 보내기를 켜면 폰의 다른 앱에서도 바로 붙여넣을 수 있습니다. 폰 → Mac은 이 화면에서 보내기를 눌러 주세요.")
+                            Button(onClick = ble::sendClipboard, enabled = state.authenticated && !state.waiting) { Text("클립보드 보내기") }
+                            Button(onClick = ble::copyReceived, enabled = (state.authenticated || state.lanConnected) && state.receivedBytes > 0) { Text("받은 내용 복사") }
+                            if (state.waiting) { LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth()) }
+                            state.incomingImageProgress?.let { value ->
+                                Text("이미지 받는 중 · ${(value * 100).toInt()}%")
+                                LinearProgressIndicator(progress = { value }, modifier = Modifier.fillMaxWidth())
+                            }
+                            Text("보냄 ${state.sent} · 전달 확인 ${state.delivered} · 수신 ${state.received}")
+                            Text("받은 ${state.receivedKind}: ${state.receivedBytes}바이트")
+                            Text(state.delivery)
+                            Text(state.copyStatus)
+                            Text("텍스트 최대 64 KiB · Mac에서 받는 LAN 이미지 한 장 최대 8 MiB / 16MP. 이미지 붙여넣기는 지원하는 앱에서 사용하세요. 다른 앱으로 전환해도 수신을 유지합니다. 앱이나 알림에서 수신을 중지할 수 있습니다.")
+                            Text(state.diagnostic, style = MaterialTheme.typography.bodySmall)
+                            if (state.lanDiagnostic.isNotEmpty()) Text(state.lanDiagnostic, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = {
+                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
+                            }) { Text("앱 권한 설정") }
                         }
-                        OutlinedTextField(value = alias, onValueChange = { alias = it.take(40) }, label = { Text("상대 기기 별명") }, singleLine = true)
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(onClick = { showCode = false; requestStart() }, enabled = !state.receiverRunning && state.hasPairing,
-                                modifier = Modifier.weight(2f)) { Text("백그라운드 수신 시작") }
-                            OutlinedButton(onClick = { BleReceiverService.stop(this@MainActivity) }, enabled = state.receiverRunning,
-                                modifier = Modifier.weight(1f)) { Text("수신 중지") }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Switch(checked = state.automaticCopy, onCheckedChange = ble::setAutomaticCopy)
-                            Text("받은 내용 자동 복사")
-                        }
-                        Text("켜면 앞으로 받는 Mac 텍스트·이미지를 자동으로 클립보드에 넣습니다. 잠겨 있으면 잠금을 푼 뒤 반영합니다.")
-                        HorizontalDivider()
-                        Text("클립보드 공유 · $alias", style = MaterialTheme.typography.titleMedium)
-                        Text("Mac에서 자동 보내기를 켜면 폰의 다른 앱에서도 바로 붙여넣을 수 있습니다. 폰 → Mac은 이 화면에서 보내기를 눌러 주세요.")
-                        Button(onClick = ble::sendClipboard, enabled = state.authenticated && !state.waiting) { Text("클립보드 보내기") }
-                        Button(onClick = ble::copyReceived, enabled = (state.authenticated || state.lanConnected) && state.receivedBytes > 0) { Text("받은 내용 복사") }
-                        if (state.waiting) { LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth()) }
-                        state.incomingImageProgress?.let { value ->
-                            Text("이미지 받는 중 · ${(value * 100).toInt()}%")
-                            LinearProgressIndicator(progress = { value }, modifier = Modifier.fillMaxWidth())
-                        }
-                        Text("보냄 ${state.sent} · 전달 확인 ${state.delivered} · 수신 ${state.received}")
-                        Text("받은 ${state.receivedKind}: ${state.receivedBytes}바이트")
-                        Text(state.delivery)
-                        Text(state.copyStatus)
-                        Text("텍스트 최대 64 KiB · Mac에서 받는 LAN 이미지 한 장 최대 8 MiB / 16MP. 이미지 붙여넣기는 지원하는 앱에서 사용하세요. 다른 앱으로 전환해도 수신을 유지합니다. 앱이나 알림에서 수신을 중지할 수 있습니다.")
-                        Text(state.diagnostic, style = MaterialTheme.typography.bodySmall)
-                        if (state.lanDiagnostic.isNotEmpty()) Text(state.lanDiagnostic, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = {
-                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
-                        }) { Text("앱 권한 설정") }
                     }
                 }
                 if (confirmNew) AlertDialog(onDismissRequest = { confirmNew = false },

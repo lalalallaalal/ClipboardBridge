@@ -22,6 +22,8 @@ final class BLECentralManager: NSObject, ObservableObject {
     @Published private(set) var lanStatus = "LAN 연결 대기"
     @Published private(set) var benchmarking = false
     @Published private(set) var benchmarkResult = ""
+    let history = HistoryStore()
+    private var pendingHistoryText: String?
     private let lan = LanClient()
     private var lanWired = false
     private var benchmarkTask: Task<Void, Never>?
@@ -186,6 +188,7 @@ final class BLECentralManager: NSObject, ObservableObject {
 
     func loadPairing() {
         setupLAN()
+        history.start()
         guard !credentialsLoaded else { return }
         do {
             secret = try pairingStore.load(); hasPairing = secret != nil; credentialsLoaded = true
@@ -320,7 +323,7 @@ final class BLECentralManager: NSObject, ObservableObject {
         peripherals.removeAll(); devices.removeAll(); rx = nil; tx = nil
         outbox = SecureOutbox(); writeWindow.reset(); deferredWrite = nil; backpressureSince = nil
         inFlight = nil; phaseDeadline = nil; session = nil
-        receivedText = nil; transferStarted = nil
+        receivedText = nil; transferStarted = nil; pendingHistoryText = nil
         if !lanReady {
             progress = 0
             clipboardPreparation?.cancel(); clipboardPreparation = nil
@@ -378,6 +381,7 @@ final class BLECentralManager: NSObject, ObservableObject {
             self.waiting = self.session?.waitingForContent == true || self.lan.sending || self.benchmarking
             switch result {
             case let .success(value):
+                self.history.record(direction: .toPhone, kind: kind == .image ? .image : .text, payload: bytes)
                 self.delivered += 1; self.progress = 1
                 let copy: String
                 switch value.copyStatus {
@@ -404,6 +408,7 @@ final class BLECentralManager: NSObject, ObservableObject {
         do {
             let events = try session.sendText(text, now: now)
             transferStarted = now
+            pendingHistoryText = text
             sent += 1; waiting = true; progress = 0; delivery = "암호화된 텍스트 전송 중"
             try process(events)
         } catch { protocolFailure() }
@@ -417,6 +422,28 @@ final class BLECentralManager: NSObject, ObservableObject {
             delivery = "받은 내용을 Mac 클립보드에 복사했습니다. ⌘V로 붙여넣으세요."
         }
         else { delivery = "클립보드에 복사하지 못했습니다. 다시 눌러 주세요." }
+    }
+    func copyHistory(_ id: UUID) {
+        history.read(id) { [weak self] record in
+            guard let self else { return }
+            let board = NSPasteboard.general
+            board.clearContents()
+            let copied = record.kind == .text
+                ? board.setString(String(data: record.payload, encoding: .utf8) ?? "", forType: .string)
+                : board.setData(record.payload, forType: .png)
+            // Cancel stale conversion/pending work so copying history never echoes automatically.
+            self.clipboardPreparation?.cancel(); self.clipboardPreparation = nil
+            self.clipboardForwarder.arm(changeCount: board.changeCount)
+            self.delivery = copied ? "기록을 복사했습니다. 원하는 앱에 붙여넣으세요." : "기록을 복사하지 못했습니다."
+        }
+    }
+    func resendHistory(_ id: UUID) {
+        history.read(id) { [weak self] record in
+            guard let self, self.canShare, !self.waiting else { return }
+            self.clipboardDetectedAt = self.now
+            if record.kind == .text, let text = String(data: record.payload, encoding: .utf8) { self.sendText(text) }
+            else if let image = try? ClipboardImage(png: record.payload, forLAN: true) { self.sendImage(image) }
+        }
     }
     private func process(_ events: [SecureSession.Event]) throws {
         for event in events {
@@ -435,10 +462,13 @@ final class BLECentralManager: NSObject, ObservableObject {
                     UserDefaults.standard.set(id.uuidString, forKey: "ClipboardBridge.authenticatedPeer")
                 }
                 if autoForwardEnabled && !lanReady { armClipboardForwarder() }
-            case let .text(text): receivedText = text; received += 1
+            case let .text(text):
+                receivedText = text; received += 1
+                history.record(direction: .toMac, kind: .text, payload: Data(text.utf8))
             case let .lanOffer(offer): lan.connect(offer)
             case .image: throw SecureProtocol.Failure.invalid // Images are Mac → Android only.
             case let .delivered(bytes):
+                if let text = pendingHistoryText { history.record(direction: .toPhone, kind: .text, payload: Data(text.utf8)); pendingHistoryText = nil }
                 delivered += 1; progress = 1
                 let elapsed = max(0.001, now - (transferStarted ?? now))
                 delivery = String(format: "수신 앱에 전달 완료 · %d바이트 · %.1f초 · %.1f KiB/s", bytes, elapsed, Double(bytes) / 1024 / elapsed)

@@ -1,0 +1,132 @@
+package com.lala.clipboardbridge.history
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+import androidx.core.graphics.scale
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.KeyStore
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+
+class HistoryStore(context: Context) {
+    private val preferences = context.getSharedPreferences("clipboardbridge.history", Context.MODE_PRIVATE)
+    var enabled by mutableStateOf(preferences.getBoolean("enabled", true))
+        private set
+    var entries by mutableStateOf<List<HistorySummary>>(emptyList())
+        private set
+    var status by mutableStateOf("앞으로 공유한 항목을 이 기기에 암호화해 보관합니다.")
+        private set
+    private val directory = File(context.noBackupFilesDir, "shared-history-v1")
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "ClipboardBridge-History").apply { isDaemon = true } }
+    private var archive: HistoryArchive? = null // Worker only.
+    private val generation = AtomicInteger()
+    private val pending = AtomicInteger()
+    private val refreshTimer = object : Runnable {
+        override fun run() { refresh(); main.postDelayed(this, 60000) }
+    }
+    init {
+        if (!enabled) status = "보관 꺼짐 — 기존 기록은 유지됩니다."
+        refresh(); main.postDelayed(refreshTimer, 60000)
+    }
+    private fun storage(): HistoryArchive {
+        archive?.let { return it }
+        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val alias = "ClipboardBridge.History.v1"
+        val existing = directory.listFiles().orEmpty().any { it.extension == "cbh" }
+        val key = (keys.getKey(alias, null) as? SecretKey) ?: run {
+            check(!existing)
+            KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256).setRandomizedEncryptionRequired(true).build())
+                generateKey()
+            }
+        }
+        return HistoryArchive(directory, key).also { archive = it }
+    }
+    private fun publish() {
+        val store = storage(); val rows = store.list(); val damaged = store.damagedFiles
+        main.post {
+            entries = rows
+            if (damaged) status = "일부 기록을 읽지 못했습니다. 안전을 위해 새 보관을 중지했습니다. 전체 삭제로 초기화할 수 있습니다."
+        }
+    }
+    private fun failed(message: String) { main.post { status = message } }
+    fun updateEnabled(value: Boolean) {
+        enabled = value; generation.incrementAndGet()
+        preferences.edit { putBoolean("enabled", value) }
+        status = if (value) "앞으로 공유한 항목부터 보관합니다." else "보관 꺼짐 — 기존 기록은 유지됩니다."
+    }
+    fun refresh() {
+        worker.execute { try { publish() } catch (_: Exception) { failed("기록을 열지 못했습니다. 전송은 계속 사용할 수 있습니다.") } }
+    }
+    fun record(direction: HistoryDirection, kind: HistoryKind, payload: ByteArray) {
+        if (!enabled) return
+        if (pending.incrementAndGet() > 8) { pending.decrementAndGet(); status = "기록 저장이 밀려 이번 항목은 보관하지 못했습니다."; return }
+        val epoch = generation.get()
+        val record = HistoryRecord(direction = direction, kind = kind, payload = payload.copyOf())
+        worker.execute {
+            try {
+                if (epoch != generation.get()) return@execute
+                val thumbnail = if (kind == HistoryKind.IMAGE) thumbnail(record.payload) else null
+                storage().append(record.copy(thumbnail = thumbnail)); publish()
+            } catch (_: Exception) { failed("일부 기록을 저장하지 못했습니다. 전송 결과에는 영향이 없습니다.") }
+            finally { pending.decrementAndGet() }
+        }
+    }
+    private fun thumbnail(bytes: ByteArray): ByteArray? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        var sample = 1
+        while (maxOf(options.outWidth, options.outHeight) / sample > 384) sample *= 2
+        options.inJustDecodeBounds = false; options.inSampleSize = sample
+        val source = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+        val scale = minOf(1.0, 192.0 / maxOf(source.width, source.height))
+        val image = source.scale(maxOf(1, (source.width * scale).toInt()), maxOf(1, (source.height * scale).toInt()), true)
+        return try {
+            ByteArrayOutputStream().use { out ->
+                image.compress(Bitmap.CompressFormat.JPEG, 65, out)
+                out.toByteArray().takeIf { it.size <= 65536 }
+            }
+        } finally { if (source !== image) source.recycle(); image.recycle() }
+    }
+    fun read(id: UUID, completion: (HistoryRecord) -> Unit) {
+        worker.execute {
+            try {
+                val store = storage(); check(store.list().any { it.id == id })
+                val record = store.read(id)
+                main.post { completion(record) }
+            } catch (_: Exception) { failed("기록이 만료·삭제되었거나 읽을 수 없습니다."); runCatching { publish() } }
+        }
+    }
+    fun delete(id: UUID) {
+        worker.execute {
+            try { storage().delete(id); publish(); main.post { status = "이 기기에서 기록을 삭제했습니다." } }
+            catch (_: Exception) { failed("기록을 삭제하지 못했습니다.") }
+        }
+    }
+    fun clear() {
+        generation.incrementAndGet()
+        worker.execute {
+            try {
+                directory.listFiles().orEmpty().filter { it.extension in listOf("cbh", "tmp") }.forEach { check(it.delete()) }
+                archive = null
+                main.post { entries = emptyList(); status = "이 기기의 기록을 모두 삭제했습니다." }
+            } catch (_: Exception) { failed("기록을 삭제하지 못했습니다.") }
+        }
+    }
+}

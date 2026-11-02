@@ -1,5 +1,7 @@
 package com.lala.clipboardbridge.ble
 
+import com.lala.clipboardbridge.history.*
+import java.util.UUID
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.*
@@ -71,6 +73,8 @@ data class PeripheralState(
 /** All state and BLE operations are confined to the main looper. */
 @SuppressLint("MissingPermission") // Entry points and callbacks check runtime grants.
 class BlePeripheralManager(private val context: Context) {
+    val history = HistoryStore(context)
+    private var pendingHistoryText: String? = null
     private val preferences = context.getSharedPreferences("clipboardbridge.settings", Context.MODE_PRIVATE)
     private var uiState by mutableStateOf(PeripheralState(automaticCopy = preferences.getBoolean("automaticCopy", false)))
     var onStateChanged: ((PeripheralState) -> Unit)? = null
@@ -232,6 +236,7 @@ class BlePeripheralManager(private val context: Context) {
         outbox = SecureOutbox()
         inFlight = null
         session = null
+        pendingHistoryText = null
         sentLanToken = null
         if (!lan.connected || !incomingViaLan) incomingClipboard.clear()
         state = state.copy(status = reason + if (failure == ReceiverFailure.RETRY) " · 수신 재시도 대기" else "", failure = failure, active = false, ready = false, authenticated = false, waiting = false, receivedBytes = if (lan.connected && incomingViaLan) state.receivedBytes else 0, incomingImageProgress = null, progress = 0f,
@@ -288,6 +293,7 @@ class BlePeripheralManager(private val context: Context) {
         safe {
             try {
                 val events = current.sendText(text, now())
+                pendingHistoryText = text
                 state = state.copy(sent = state.sent + 1, waiting = true, progress = 0f, delivery = "암호화된 텍스트 전송 중")
                 process(events)
             } catch (_: Exception) { protocolFailure() }
@@ -297,6 +303,28 @@ class BlePeripheralManager(private val context: Context) {
         if (!state.authenticated && !state.lanConnected) return
         val item = incomingClipboard.item ?: return
         writeClipboard(item, automatic = false)
+    }
+    fun copyHistory(id: UUID) {
+        if (!uiFocused) return
+        history.read(id) { record ->
+            if (!uiFocused) return@read
+            try {
+                val item = if (record.kind == HistoryKind.TEXT) IncomingClipboard.Item.Text(SecureProtocol.strictText(record.payload))
+                else {
+                    val image = ClipboardImage(record.payload, forLan = true)
+                    val file = imageFiles.store(image.png)
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.clipboard-images", file)
+                    IncomingClipboard.Item.Image(uri.toString(), image.width, image.height, image.png.size)
+                }
+                writeClipboard(item, automatic = false)
+            } catch (_: Exception) { state = state.copy(copyStatus = "기록을 복사하지 못했습니다.") }
+        }
+    }
+    fun resendHistory(id: UUID) {
+        if (!uiFocused || !state.authenticated || state.waiting) return
+        history.read(id) { record ->
+            if (uiFocused && record.kind == HistoryKind.TEXT) sendText(SecureProtocol.strictText(record.payload))
+        }
     }
     fun onUserUnlocked() { applyAutomaticCopy() }
     private fun applyAutomaticCopy(): Int {
@@ -335,7 +363,9 @@ class BlePeripheralManager(private val context: Context) {
                 incomingViaLan = true
                 incomingClipboard.receive(text, state.automaticCopy)
                 state = state.copy(received = state.received + 1, receivedBytes = bytes.size, receivedKind = "텍스트")
-                applyAutomaticCopy()
+                val result = applyAutomaticCopy()
+                history.record(HistoryDirection.TO_PHONE, HistoryKind.TEXT, bytes)
+                result
             }
             else -> throw IllegalArgumentException("Unsupported LAN content")
         }
@@ -352,7 +382,9 @@ class BlePeripheralManager(private val context: Context) {
         incomingClipboard.receive(IncomingClipboard.Item.Image(uri.toString(), image.width, image.height, image.png.size), state.automaticCopy)
         state = state.copy(received = state.received + 1, receivedBytes = image.png.size,
             receivedKind = "이미지 ${image.width}×${image.height}")
-        return applyAutomaticCopy()
+        val result = applyAutomaticCopy()
+        history.record(HistoryDirection.TO_PHONE, HistoryKind.IMAGE, image.png)
+        return result
     }
 
     private val adapterReceiver = object : BroadcastReceiver() {
@@ -513,6 +545,7 @@ class BlePeripheralManager(private val context: Context) {
         }
         peerGate = GattPeerGate()
         subscribed = false; session = null; outbox = SecureOutbox(); phaseDeadline = null
+        pendingHistoryText = null
         sentLanToken = null
         if (!lan.connected || !incomingViaLan) incomingClipboard.clear()
         state = state.copy(ready = false, authenticated = false, waiting = false,
@@ -538,11 +571,15 @@ class BlePeripheralManager(private val context: Context) {
                 incomingClipboard.receive(event.text, state.automaticCopy)
                 state = state.copy(received = state.received + 1, receivedBytes = event.text.toByteArray(Charsets.UTF_8).size, receivedKind = "텍스트")
                 applyAutomaticCopy()
+                history.record(HistoryDirection.TO_PHONE, HistoryKind.TEXT, event.text.toByteArray(Charsets.UTF_8))
             }
             is SecureSession.Event.Image -> { acceptImage(event.image, viaLan = false) }
             is SecureSession.Event.Offer -> throw IllegalArgumentException("Wrong offer direction")
-            is SecureSession.Event.Delivered -> state = state.copy(delivered = state.delivered + 1,
-                progress = 1f, delivery = "수신 앱에 전달 완료 · ${event.bytes}바이트")
+            is SecureSession.Event.Delivered -> {
+                pendingHistoryText?.let { history.record(HistoryDirection.TO_MAC, HistoryKind.TEXT, it.toByteArray(Charsets.UTF_8)) }
+                pendingHistoryText = null
+                state = state.copy(delivered = state.delivered + 1, progress = 1f, delivery = "수신 앱에 전달 완료 · ${event.bytes}바이트")
+            }
         }
         state = state.copy(waiting = session?.waitingForContent == true)
         pump()
