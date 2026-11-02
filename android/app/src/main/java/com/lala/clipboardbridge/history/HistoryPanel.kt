@@ -15,7 +15,7 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 @Composable
-fun HistoryPanel(history: HistoryStore, canResend: Boolean, actionStatus: String,
+fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Boolean, actionStatus: String,
     onCopy: (UUID) -> Unit, onResend: (UUID) -> Unit) {
     var confirmClear by remember { mutableStateOf(false) }
     Text("공유 기록", style = MaterialTheme.typography.headlineMedium)
@@ -53,10 +53,9 @@ fun HistoryPanel(history: HistoryStore, canResend: Boolean, actionStatus: String
                     else Text(row.preview, maxLines = 3)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { onCopy(row.id) }) { Text("복사") }
-                        OutlinedButton(onClick = { onResend(row.id) }, enabled = canResend && row.kind == HistoryKind.TEXT) { Text("다시 보내기") }
+                        OutlinedButton(onClick = { onResend(row.id) }, enabled = if (row.kind == HistoryKind.IMAGE) canResendImage else canResend) { Text("다시 보내기") }
                         TextButton(onClick = { history.delete(row.id) }) { Text("삭제") }
                     }
-                    if (row.kind == HistoryKind.IMAGE) Text("Galaxy → Mac 이미지 보내기는 다음 단계에서 지원합니다.", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

@@ -1,14 +1,17 @@
 import Foundation
 
 nonisolated struct LanOffer: Equatable {
+    let version: UInt8
+    var supportsPhoneSending: Bool { version >= 2 }
     let address: Data
     let port: Int
     let certificateHash: Data
     let token: Data
     var host: String { address.map { String($0) }.joined(separator: ".") }
-    var body: Data { Data([1]) + address + SecureProtocol.u16(port) + certificateHash + token }
+    var body: Data { Data([version]) + address + SecureProtocol.u16(port) + certificateHash + token }
     init(body: Data) throws {
-        guard body.count == 71, body[0] == 1 else { throw SecureProtocol.Failure.invalid }
+        guard body.count == 71, (1...2).contains(body[0]) else { throw SecureProtocol.Failure.invalid }
+        version = body[0]
         address = body.subdata(in: 1..<5); port = SecureProtocol.read16(body, 5)
         certificateHash = body.subdata(in: 7..<39); token = body.subdata(in: 39..<71)
         guard address[0] > 0, address[0] != 127, address[0] < 224, port > 0 else { throw SecureProtocol.Failure.invalid }
@@ -18,7 +21,7 @@ nonisolated struct LanOffer: Equatable {
 nonisolated enum LanProtocol {
     static let maxImage = 8 * 1024 * 1024
     static let maxProbe = 4 * 1024 * 1024
-    enum Kind: UInt8 { case hello = 1, welcome, probe, image, text, receipt, ping, pong }
+    enum Kind: UInt8 { case hello = 1, welcome, probe, image, text, receipt, ping, pong, phoneText, phoneImage, phoneReceipt }
     struct Header {
         let kind: Kind
         let id: UInt32
@@ -29,9 +32,9 @@ nonisolated enum LanProtocol {
             case .hello: valid = id == 0 && length == 32
             case .welcome, .ping, .pong: valid = id == 0 && length == 0
             case .probe: valid = id > 0 && (1...maxProbe).contains(length)
-            case .image: valid = id > 0 && (33...maxImage).contains(length)
-            case .text: valid = id > 0 && (1...SecureProtocol.maxText).contains(length)
-            case .receipt: valid = id > 0 && length == 33
+            case .image, .phoneImage: valid = id > 0 && (33...maxImage).contains(length)
+            case .text, .phoneText: valid = id > 0 && (1...SecureProtocol.maxText).contains(length)
+            case .receipt, .phoneReceipt: valid = id > 0 && length == 33
             }
             guard valid else { throw SecureProtocol.Failure.invalid }
             self.kind = kind; self.id = id; self.length = length

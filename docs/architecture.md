@@ -1,5 +1,23 @@
 # ClipboardBridge architecture — encrypted clipboard sharing
 
+## Galaxy → Mac sharesheet — 2026-11-02
+
+Android's exported ShareActivity accepts one ACTION_SEND text/plain or image/*
+item. It previews only the selected payload, normalizes bounded content-URI image
+input off-main and sends on explicit confirmation. No gallery-wide permission,
+background clipboard read, Wi-Fi Direct or new network role is added.
+
+The existing TLS connection now carries independent phone-direction IDs and
+PHONE_TEXT/PHONE_IMAGE/PHONE_RECEIPT. OFFER 02 advertises this extension; both
+apps require an update, while new Mac retains legacy OFFER 01 sending. Android
+serializes whole frame writes across its reader/receipt and sender workers. Mac
+validates the complete payload, optionally applies it to the OS clipboard and
+returns exact ID/hash/copy status. Remote copies cancel pending automatic work
+and re-arm observation so they do not echo. Both histories record the new direction.
+History image resend is now available on Galaxy over LAN. The old focused BLE
+text fallback remains, with its existing app-receipt/manual-copy semantics.
+See [reverse-sharing design and results](android-to-mac-sharing.md).
+
 ## Shared history — 2026-11-02
 
 Both apps now retain actual shared text/images in encrypted local history,
@@ -20,8 +38,8 @@ History persists across disconnect, pairing changes and restart until expiration
 or explicit deletion. Current clipboard URI files remain a separate short-lived
 cache. History copy does not echo automatically, and resend creates a new share.
 Records/deletions are not synchronized: each device assigns its own stable UUID
-and local event time. No BLE/LAN wire change was needed. Android history sends
-text through the existing focused BLE path; reverse image sharing remains future work.
+and local event time. History itself needed no BLE/LAN wire change. Android history
+now sends text/images over the duplex LAN extension, retaining focused BLE text fallback.
 
 ## Current high-speed path — 2026-11-02
 
@@ -34,8 +52,8 @@ See [LAN protocol](lan-protocol.md) and [LAN validation](lan-testing.md).
 After mutual BLE authentication, Android sends an encrypted LAN_OFFER containing
 the IPv4 endpoint, exact certificate SHA-256 pin and a single-use 60-second token.
 Mac verifies the pinned certificate and sends the token inside TLS. Images use
-LAN exclusively; Mac text prefers LAN and retains BLE fallback. Android → Mac
-remains manual BLE text. Both apps must be updated together.
+LAN exclusively; text prefers LAN and retains BLE fallback. Android → Mac uses
+explicit sharesheet/clipboard/history actions. Both apps must be updated together.
 
 Healthy LAN survives transient BLE reconnection. Explicit stop, code rotation or
 deletion, Mac sleep/quit, Android receiver shutdown and data-channel failure clear
@@ -67,7 +85,7 @@ The committed fixed-Hello baseline is
 `408d4a4`; its v1 codecs/tests remain as regression coverage. Both installed apps
 must be updated to v2 together. The app keeps bounded encrypted shared history and supports
 one trusted peer. Android → Mac
-retains an explicit send action. Mac supports login launch, a menu-bar lifetime
+uses an explicit send action. Mac supports login launch, a menu-bar lifetime
 and opt-in automatic peer selection/reconnection. See
 [connection recovery](reliable-background-connection.md). See [automatic sharing design](automatic-mac-to-android.md).
 
@@ -124,7 +142,8 @@ normalizes image data to PNG without source metadata, downsamples to at most
 (legacy BLE image normalization is 1600px / 512 KiB). Conversion
 runs off the main thread; stale results are ignored after new copies, opt-out or
 disconnect. Clipboard file URLs are never followed. See [image design](image-sharing-plan.md).
-Android → Mac retains focused, manual text sending only.
+Android → Mac supports sharesheet text/image and history resend over LAN;
+focused clipboard reads and BLE fallback remain text-only.
 
 Optional **Mac 자동 보내기** polls the change counter about ten times per second
 on LAN (four times per second on BLE)

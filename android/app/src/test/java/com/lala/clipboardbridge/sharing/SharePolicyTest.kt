@@ -1,0 +1,28 @@
+package com.lala.clipboardbridge.sharing
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+
+class SharePolicyTest {
+    @Test fun allowsOnlyBoundedContentUris() {
+        assertTrue(SharePolicy.validUri("content","public.provider",100))
+        for (scheme in listOf("file","https","http",null)) assertFalse(SharePolicy.validUri(scheme,"provider",100))
+        assertFalse(SharePolicy.validUri("content",null,1));assertFalse(SharePolicy.validUri("content","provider",4097))
+    }
+    @Test fun boundsInputRegardlessOfProviderDeclaredLength() {
+        assertArrayEquals(byteArrayOf(1,2),SharePolicy.boundedRead(ByteArrayInputStream(byteArrayOf(1,2)),2))
+        assertThrows(IllegalArgumentException::class.java) { SharePolicy.boundedRead(ByteArrayInputStream(ByteArray(3)),2) }
+        assertThrows(IllegalArgumentException::class.java) { SharePolicy.boundedRead(ByteArrayInputStream(byteArrayOf()),2) }
+        val stalled=object:InputStream() { override fun read()=0; override fun read(b:ByteArray,off:Int,len:Int)=0 }
+        assertThrows(IllegalArgumentException::class.java) { SharePolicy.boundedRead(stalled,2) }
+    }
+    @Test fun preservesSmallImagesDownsamplesLargeAndRejectsPixelBombs() {
+        assertEquals(800 to 480,SharePolicy.targetSize(800,480))
+        val large=SharePolicy.targetSize(12000,5000)
+        assertTrue(large.first<=8192);assertTrue(large.first.toLong()*large.second<=16_777_216)
+        assertThrows(IllegalArgumentException::class.java) { SharePolicy.targetSize(0,1) }
+        assertThrows(IllegalArgumentException::class.java) { SharePolicy.targetSize(32768,32768) }
+    }
+}

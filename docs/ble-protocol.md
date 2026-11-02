@@ -92,7 +92,7 @@ session instead of allowing unbounded buffering.
 | AUTH | 01 | Encrypted one-byte sender role (Mac 01, Android 02) |
 | TEXT | 02 | Encrypted nonempty strict UTF-8, 1…65,536 bytes |
 | IMAGE | 04 | Mac → Android only: version 01, format 01 (PNG), width UInt16LE, height UInt16LE, PNG bytes (33…524,288) |
-| LAN_OFFER | 05 | Android → Mac only, after mutual auth: version 01 + IPv4[4] + port UInt16LE + SHA256(certificate DER)[32] + one-use token[32]; exactly 71 plaintext bytes |
+| LAN_OFFER | 05 | Android → Mac only, after mutual auth: version 01 (legacy) or 02 (duplex) + IPv4[4] + port UInt16LE + SHA256(certificate DER)[32] + one-use token[32]; exactly 71 plaintext bytes |
 | RECEIPT | 03 | Encrypted target ID UInt16 + SHA-256 of exact target envelope (32 bytes) |
 
 SESSION is not authenticated text and generates no receipt. Derive the same
@@ -123,6 +123,9 @@ Offers use ordinary PART frames and the same AES-GCM/AAD, ID, hash, timeout and
 deduplication rules. Only the offer's envelope limit is raised (71+28=99 bytes,
 bounded at 128). The token expires after 60 seconds and is consumed once by TLS;
 the exact pinned certificate must also match. No endpoint/token logging is allowed.
+Version 02 advertises the approved phone→Mac LAN extension. Both installed apps
+must be updated for it; a new Mac also accepts version 01 without phone LAN sends.
+The BLE text and image directions do not change. See [duplex sharing](android-to-mac-sharing.md).
 Image dimensions must be 1…1600 and
 match the PNG IHDR. Android fully decodes and stores the PNG before enqueuing the
 receipt; invalid images never change the clipboard. See [image design](image-sharing-plan.md). Roles, IDs, lengths and kinds are bound to

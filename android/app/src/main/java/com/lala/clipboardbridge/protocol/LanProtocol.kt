@@ -1,15 +1,16 @@
 package com.lala.clipboardbridge.protocol
 
-class LanOffer(val address: ByteArray, val port: Int, val certificateHash: ByteArray, val token: ByteArray) {
+class LanOffer(val address: ByteArray, val port: Int, val certificateHash: ByteArray, val token: ByteArray, val version: Int = 1) {
     init {
+        require(version in 1..2)
         require(address.size == 4 && (address[0].toInt() and 255) in 1..223 && address[0] != 127.toByte())
         require(port in 1..65535 && certificateHash.size == 32 && token.size == 32)
     }
-    fun body() = byteArrayOf(1) + address + SecureProtocol.u16(port) + certificateHash + token
+    fun body() = byteArrayOf(version.toByte()) + address + SecureProtocol.u16(port) + certificateHash + token
     companion object {
         fun decode(bytes: ByteArray): LanOffer {
-            require(bytes.size == 71 && bytes[0] == 1.toByte())
-            return LanOffer(bytes.copyOfRange(1, 5), SecureProtocol.read16(bytes, 5), bytes.copyOfRange(7, 39), bytes.copyOfRange(39, 71))
+            require(bytes.size == 71 && bytes[0].toInt() in 1..2)
+            return LanOffer(bytes.copyOfRange(1, 5), SecureProtocol.read16(bytes, 5), bytes.copyOfRange(7, 39), bytes.copyOfRange(39, 71), bytes[0].toInt())
         }
     }
 }
@@ -28,6 +29,7 @@ object LanProtocol {
     const val MAX_PROBE = 4 * 1024 * 1024
     const val HELLO = 1; const val WELCOME = 2; const val PROBE = 3; const val IMAGE = 4
     const val TEXT = 5; const val RECEIPT = 6; const val PING = 7; const val PONG = 8
+    const val PHONE_TEXT = 9; const val PHONE_IMAGE = 10; const val PHONE_RECEIPT = 11
     data class Header(val kind: Int, val id: Long, val length: Int) {
         init {
             require(id in 0..0xffffffffL)
@@ -35,9 +37,9 @@ object LanProtocol {
                 HELLO -> id == 0L && length == 32
                 WELCOME, PING, PONG -> id == 0L && length == 0
                 PROBE -> id > 0 && length in 1..MAX_PROBE
-                IMAGE -> id > 0 && length in 33..MAX_IMAGE
-                TEXT -> id > 0 && length in 1..SecureProtocol.MAX_TEXT
-                RECEIPT -> id > 0 && length == 33
+                IMAGE, PHONE_IMAGE -> id > 0 && length in 33..MAX_IMAGE
+                TEXT, PHONE_TEXT -> id > 0 && length in 1..SecureProtocol.MAX_TEXT
+                RECEIPT, PHONE_RECEIPT -> id > 0 && length == 33
                 else -> false
             })
         }

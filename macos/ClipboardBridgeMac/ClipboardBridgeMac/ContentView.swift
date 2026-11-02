@@ -61,15 +61,16 @@ struct ContentView: View {
                     GroupBox("클립보드 공유 · \(peerAlias)") {
                         VStack(alignment: .leading, spacing: 12) {
                             Toggle("Mac 자동 보내기", isOn: Binding(get: { ble.autoForwardEnabled }, set: ble.setAutoForward))
+                            Toggle("받은 내용 자동 복사", isOn: Binding(get: { ble.automaticReceive }, set: ble.setAutomaticReceive))
                             Text(ble.autoForwardStatus).font(.caption).foregroundStyle(.secondary)
                             Text("자동 보내기를 켜면 연결 후 새로 복사한 텍스트·이미지를 S23에 보냅니다. S23에서도 ‘받은 내용 자동 복사’를 켜세요.")
                             HStack {
                                 Button("클립보드 보내기", action: ble.sendClipboard).disabled(!ble.canShare || ble.waiting)
-                                Button("받은 내용 복사", action: ble.copyReceived).disabled(!ble.authenticated || ble.receivedText == nil)
+                                Button("받은 내용 복사", action: ble.copyReceived).disabled(!ble.canShare || !ble.hasReceivedItem)
                             }
                             if ble.waiting { ProgressView(value: ble.progress) }
                             Text("보냄 \(ble.sent) · 전달 확인 \(ble.delivered) · 수신 \(ble.received)")
-                            Text("받은 텍스트: \(ble.receivedBytes)바이트")
+                            Text("받은 내용: \(ble.receivedBytes)바이트")
                             Text(ble.delivery).textSelection(.enabled)
                             Text("이미지 한 장 · LAN 최대 8 MiB / 16MP · 제한을 넘으면 축소됩니다.").font(.caption)
                             Text(ble.lanStatus).font(.caption)

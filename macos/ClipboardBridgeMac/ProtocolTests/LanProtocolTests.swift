@@ -2,6 +2,30 @@ import XCTest
 @testable import ClipboardBridgeProtocol
 
 final class LanProtocolTests: XCTestCase {
+    func testReverseOfferCapabilityAndSharedHeaderVector() throws {
+        let legacy = Data([1,10,0,0,2]) + SecureProtocol.u16(4242) + Data(repeating: 0, count: 64)
+        XCTAssertFalse(try LanOffer(body: legacy).supportsPhoneSending)
+        var duplex = legacy; duplex[0] = 2
+        let offer = try LanOffer(body: duplex)
+        XCTAssertTrue(offer.supportsPhoneSending); XCTAssertEqual(offer.body, duplex)
+        duplex[0] = 3; XCTAssertThrowsError(try LanOffer(body: duplex))
+        let expected = Data([67,66,76,49,10,239,205,171,137,0,0,16,0])
+        XCTAssertEqual(try LanProtocol.Header(kind: .phoneImage, id: 0x89ABCDEF, length: 1_048_576).bytes, expected)
+        XCTAssertEqual(try LanProtocol.Header(bytes: expected).kind, .phoneImage)
+        XCTAssertThrowsError(try LanProtocol.Header(kind: .phoneText, id: 0, length: 1))
+        XCTAssertThrowsError(try LanProtocol.Header(kind: .phoneImage, id: 1, length: LanProtocol.maxImage + 1))
+        XCTAssertThrowsError(try LanProtocol.Header(kind: .phoneReceipt, id: 1, length: 32))
+    }
+    func testRemoteClipboardApplyCancelsPendingEcho() throws {
+        var buffer = ClipboardForwarder(); buffer.arm(changeCount: 0)
+        _ = buffer.observe(changeCount: 1, text: "public pending", now: 0)
+        // Remote reception changes the pasteboard and re-arms at the new count.
+        buffer.arm(changeCount: 2)
+        XCTAssertNil(buffer.takeItem(now: 10, canSend: true))
+        XCTAssertEqual(buffer.changeCount, 2)
+        _ = buffer.observe(changeCount: 3, text: "public new local copy", now: 11)
+        XCTAssertEqual(buffer.takeItem(now: 12, canSend: true), .text("public new local copy"))
+    }
     func testSharedHeaderVectorAndUnsignedID() throws {
         let header = try LanProtocol.Header(kind: .image, id: 0x89ABCDEF, length: 1_048_576)
         XCTAssertEqual(header.bytes, Data([67,66,76,49,4,239,205,171,137,0,0,16,0]))

@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import CoreBluetooth
 import AppKit
+import ImageIO
 
 struct DiscoveredPhone: Identifiable {
     let id: UUID
@@ -33,6 +34,9 @@ final class BLECentralManager: NSObject, ObservableObject {
     @Published private(set) var sent = 0
     @Published private(set) var delivered = 0
     @Published private(set) var received = 0
+    @Published private(set) var receivedImage: ClipboardImage?
+    @Published private(set) var automaticReceive = UserDefaults.standard.object(forKey: "ClipboardBridge.automaticReceive") as? Bool ?? true
+    var hasReceivedItem: Bool { receivedText != nil || receivedImage != nil }
     @Published private(set) var receivedText: String?
     @Published private(set) var delivery = "—"
     @Published private(set) var progress: Double = 0
@@ -75,10 +79,14 @@ final class BLECentralManager: NSObject, ObservableObject {
     private var ticker: Task<Void, Never>?
     private var generation = 0
     var canSelectDevice: Bool { phase == .scanning || phase == .choosing }
-    var receivedBytes: Int { receivedText?.utf8.count ?? 0 }
+    var receivedBytes: Int { receivedImage?.png.count ?? receivedText?.utf8.count ?? 0 }
 
     private func setupLAN() {
         guard !lanWired else { return }; lanWired = true
+        lan.onPhonePayload = { [weak self] kind, bytes in
+            guard let self else { throw SecureProtocol.Failure.notReady }
+            return try await self.receivePhone(kind: kind, bytes: bytes)
+        }
         lan.onChange = { [weak self] in
             guard let self else { return }
             let sharedBefore = self.canShare, wasReady = self.lanReady
@@ -323,7 +331,8 @@ final class BLECentralManager: NSObject, ObservableObject {
         peripherals.removeAll(); devices.removeAll(); rx = nil; tx = nil
         outbox = SecureOutbox(); writeWindow.reset(); deferredWrite = nil; backpressureSince = nil
         inFlight = nil; phaseDeadline = nil; session = nil
-        receivedText = nil; transferStarted = nil; pendingHistoryText = nil
+        if !lanReady { receivedText = nil; receivedImage = nil }
+        transferStarted = nil; pendingHistoryText = nil
         if !lanReady {
             progress = 0
             clipboardPreparation?.cancel(); clipboardPreparation = nil
@@ -413,15 +422,51 @@ final class BLECentralManager: NSObject, ObservableObject {
             try process(events)
         } catch { protocolFailure() }
     }
+    func setAutomaticReceive(_ enabled: Bool) {
+        automaticReceive = enabled
+        UserDefaults.standard.set(enabled, forKey: "ClipboardBridge.automaticReceive")
+    }
+    private func writeRemoteClipboard(text: String?, image: ClipboardImage?) -> Bool {
+        guard text != nil || image != nil else { return false }
+        let board = NSPasteboard.general
+        board.clearContents()
+        let copied: Bool
+        if let image { copied = board.setData(image.png, forType: .png) }
+        else { copied = board.setString(text!, forType: .string) }
+        clipboardPreparation?.cancel(); clipboardPreparation = nil
+        clipboardForwarder.arm(changeCount: board.changeCount)
+        return copied
+    }
     func copyReceived() {
-        guard authenticated, let receivedText else { return }
-        NSPasteboard.general.clearContents()
-        if NSPasteboard.general.setString(receivedText, forType: .string) {
-            // This is an explicit remote copy, not a new local copy to echo back.
-            clipboardForwarder.arm(changeCount: NSPasteboard.general.changeCount)
-            delivery = "받은 내용을 Mac 클립보드에 복사했습니다. ⌘V로 붙여넣으세요."
+        guard canShare, hasReceivedItem else { return }
+        delivery = writeRemoteClipboard(text: receivedText, image: receivedImage)
+            ? "받은 내용을 Mac 클립보드에 복사했습니다. ⌘V로 붙여넣으세요." : "클립보드에 복사하지 못했습니다. 다시 눌러 주세요."
+    }
+    private func receivePhone(kind: LanProtocol.Kind, bytes: Data) async throws -> UInt8 {
+        let image: ClipboardImage?, text: String?
+        if kind == .phoneImage {
+            let decode = Task.detached(priority: .userInitiated) {
+                let image = try ClipboardImage(png: bytes, forLAN: true)
+                guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                      let decoded = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+                      decoded.width == image.width, decoded.height == image.height else { throw SecureProtocol.Failure.invalid }
+                try Task.checkCancellation()
+                return image
+            }
+            image = try await withTaskCancellationHandler(operation: { try await decode.value }, onCancel: { decode.cancel() })
+            text = nil
+        } else {
+            guard kind == .phoneText else { throw SecureProtocol.Failure.invalid }
+            text = try SecureProtocol.strictText(bytes); image = nil
         }
-        else { delivery = "클립보드에 복사하지 못했습니다. 다시 눌러 주세요." }
+        try Task.checkCancellation()
+        guard lanReady else { throw SecureProtocol.Failure.notReady }
+        receivedText = text; receivedImage = image; received += 1
+        let status: UInt8 = automaticReceive ? (writeRemoteClipboard(text: text, image: image) ? 1 : 3) : 0
+        history.record(direction: .toMac, kind: image == nil ? .text : .image, payload: bytes)
+        delivery = status == 1 ? "Galaxy에서 받은 내용을 Mac에 자동 복사했습니다. ⌘V로 붙여넣으세요."
+            : status == 3 ? "수신했지만 자동 복사하지 못했습니다. ‘받은 내용 복사’를 눌러 주세요." : "Galaxy에서 수신했습니다. ‘받은 내용 복사’를 눌러 주세요."
+        return status
     }
     func copyHistory(_ id: UUID) {
         history.read(id) { [weak self] record in
@@ -463,7 +508,7 @@ final class BLECentralManager: NSObject, ObservableObject {
                 }
                 if autoForwardEnabled && !lanReady { armClipboardForwarder() }
             case let .text(text):
-                receivedText = text; received += 1
+                receivedText = text; receivedImage = nil; received += 1
                 history.record(direction: .toMac, kind: .text, payload: Data(text.utf8))
             case let .lanOffer(offer): lan.connect(offer)
             case .image: throw SecureProtocol.Failure.invalid // Images are Mac → Android only.

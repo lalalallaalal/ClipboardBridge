@@ -75,7 +75,7 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = { historyTab = true; ble.history.refresh() }) { Text(if (historyTab) "● 공유 기록" else "공유 기록") }
                         }
                         if (historyTab) {
-                            HistoryPanel(ble.history, state.authenticated && !state.waiting,
+                            HistoryPanel(ble.history, (state.authenticated || state.lanConnected) && !state.waiting, state.lanConnected && !state.waiting,
                                 "${state.copyStatus} · ${state.delivery}", ble::copyHistory, ble::resendHistory)
                         } else {
                             Text("ClipboardBridge", style = MaterialTheme.typography.headlineMedium)
@@ -112,8 +112,8 @@ class MainActivity : ComponentActivity() {
                             Text("켜면 앞으로 받는 Mac 텍스트·이미지를 자동으로 클립보드에 넣습니다. 잠겨 있으면 잠금을 푼 뒤 반영합니다.")
                             HorizontalDivider()
                             Text("클립보드 공유 · $alias", style = MaterialTheme.typography.titleMedium)
-                            Text("Mac에서 자동 보내기를 켜면 폰의 다른 앱에서도 바로 붙여넣을 수 있습니다. 폰 → Mac은 이 화면에서 보내기를 눌러 주세요.")
-                            Button(onClick = ble::sendClipboard, enabled = state.authenticated && !state.waiting) { Text("클립보드 보내기") }
+                            Text("Mac에서 자동 보내기를 켜면 폰의 다른 앱에서도 바로 붙여넣을 수 있습니다. 폰 → Mac 텍스트는 이 화면에서 보내기를 누르세요. 사진·캡처는 갤러리의 공유 → ClipboardBridge로 보낼 수 있습니다.")
+                            Button(onClick = ble::sendClipboard, enabled = (state.authenticated || state.lanConnected) && !state.waiting) { Text("클립보드 보내기") }
                             Button(onClick = ble::copyReceived, enabled = (state.authenticated || state.lanConnected) && state.receivedBytes > 0) { Text("받은 내용 복사") }
                             if (state.waiting) { LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth()) }
                             state.incomingImageProgress?.let { value ->

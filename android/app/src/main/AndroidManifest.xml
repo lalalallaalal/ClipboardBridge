@@ -33,6 +33,20 @@
         <service android:name=".ble.BleReceiverService"
             android:exported="false" android:foregroundServiceType="connectedDevice"
             android:stopWithTask="false" />
+        <activity android:name=".sharing.ShareActivity" android:exported="true"
+            android:label="Mac으로 보내기 · ClipboardBridge" android:theme="@style/Theme.ClipboardBridge"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".MainActivity"
             android:exported="true"

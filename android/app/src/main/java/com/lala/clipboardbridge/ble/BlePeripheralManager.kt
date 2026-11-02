@@ -61,6 +61,7 @@ data class PeripheralState(
     val incomingImageProgress: Float? = null,
     val progress: Float = 0f,
     val waiting: Boolean = false,
+    val phoneSending: Boolean = false,
     val sent: Int = 0,
     val delivered: Int = 0,
     val received: Int = 0,
@@ -187,7 +188,7 @@ class BlePeripheralManager(private val context: Context) {
             outbox = SecureOutbox()
             writeRequests = 0; writeResponses = 0; notificationCompletions = 0
             state = state.copy(status = "GATT 서비스 등록 중", active = true, hasPairing = true,
-                failure = ReceiverFailure.NONE, ready = false, authenticated = false, waiting = false)
+                failure = ReceiverFailure.NONE, ready = false, authenticated = false, waiting = state.phoneSending)
             advertiser = available
             phaseDeadline = now() + 10000
             ContextCompat.registerReceiver(context, adapterReceiver,
@@ -239,7 +240,7 @@ class BlePeripheralManager(private val context: Context) {
         pendingHistoryText = null
         sentLanToken = null
         if (!lan.connected || !incomingViaLan) incomingClipboard.clear()
-        state = state.copy(status = reason + if (failure == ReceiverFailure.RETRY) " · 수신 재시도 대기" else "", failure = failure, active = false, ready = false, authenticated = false, waiting = false, receivedBytes = if (lan.connected && incomingViaLan) state.receivedBytes else 0, incomingImageProgress = null, progress = 0f,
+        state = state.copy(status = reason + if (failure == ReceiverFailure.RETRY) " · 수신 재시도 대기" else "", failure = failure, active = false, ready = false, authenticated = false, waiting = state.phoneSending, receivedBytes = if (lan.connected && incomingViaLan) state.receivedBytes else 0, incomingImageProgress = null, progress = 0f,
             copyStatus = if (lan.connected && incomingViaLan) state.copyStatus else "수신이 중지되어 받은 내용을 비웠습니다.",
             delivery = if (state.waiting) "전송 취소됨" else state.delivery)
     }
@@ -273,7 +274,7 @@ class BlePeripheralManager(private val context: Context) {
         } catch (_: Exception) { showMessage("연결 코드를 삭제하지 못했습니다.") }
     }
     fun sendClipboard() {
-        if (!state.authenticated || state.waiting) return
+        if ((!state.authenticated && !state.lanConnected) || state.waiting) return
         if (!uiFocused) { state = state.copy(delivery = "앱 화면에서 직접 보내기를 눌러 주세요."); return }
         try {
             val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -284,6 +285,12 @@ class BlePeripheralManager(private val context: Context) {
     }
     /** Fixed-fixture integration tests call this without accessing an OS clipboard. */
     fun sendText(text: String) {
+        if (state.lanConnected) {
+            val bytes = try { SecureProtocol.textBytes(text) } catch (_: Exception) {
+                state = state.copy(delivery = "텍스트는 UTF-8 기준 1바이트 이상 64 KiB 이하여야 합니다."); return
+            }
+            sendPhoneItem(LanProtocol.PHONE_TEXT, bytes); return
+        }
         val current = session ?: return
         if (!state.authenticated || state.waiting) return
         try { SecureProtocol.textBytes(text) }
@@ -298,6 +305,24 @@ class BlePeripheralManager(private val context: Context) {
                 process(events)
             } catch (_: Exception) { protocolFailure() }
         }
+    }
+    fun sendPhoneImage(image: ClipboardImage) {
+        if (!state.lanConnected) { state = state.copy(delivery = "이미지는 고속 연결 후 보낼 수 있습니다."); return }
+        sendPhoneItem(LanProtocol.PHONE_IMAGE, image.png)
+    }
+    private fun sendPhoneItem(kind: Int, bytes: ByteArray) {
+        if (state.waiting) return
+        val accepted = lan.sendPhone(kind, bytes) { result ->
+            state = state.copy(phoneSending = false, waiting = session?.waitingForContent == true)
+            result.fold(onSuccess = { delivery ->
+                history.record(HistoryDirection.TO_MAC, if (kind == LanProtocol.PHONE_IMAGE) HistoryKind.IMAGE else HistoryKind.TEXT, bytes)
+                val copy = when (delivery.status) { 1 -> "Mac 자동 복사 완료"; 2 -> "Mac 복사 대기"; 3 -> "수신 완료 · Mac 복사 실패"; else -> "Mac 수신 완료 · 복사 버튼 사용" }
+                state = state.copy(delivered = state.delivered + 1, progress = 1f,
+                    delivery = "$copy · ${bytes.size}바이트 · ${delivery.milliseconds}ms")
+            }, onFailure = { state = state.copy(delivery = "전송 실패·취소 — 연결 후 다시 보내 주세요.") })
+        }
+        if (accepted) state = state.copy(sent = state.sent + 1, phoneSending = true, waiting = true, progress = 0f, delivery = "Mac으로 암호화 전송 중 · ${bytes.size}바이트")
+        else state = state.copy(delivery = "Mac 고속 연결이 준비되지 않았습니다. 연결 후 다시 보내 주세요.")
     }
     fun copyReceived() {
         if (!state.authenticated && !state.lanConnected) return
@@ -321,9 +346,11 @@ class BlePeripheralManager(private val context: Context) {
         }
     }
     fun resendHistory(id: UUID) {
-        if (!uiFocused || !state.authenticated || state.waiting) return
+        if (!uiFocused || (!state.authenticated && !state.lanConnected) || state.waiting) return
         history.read(id) { record ->
-            if (uiFocused && record.kind == HistoryKind.TEXT) sendText(SecureProtocol.strictText(record.payload))
+            if (!uiFocused) return@read
+            if (record.kind == HistoryKind.TEXT) sendText(SecureProtocol.strictText(record.payload))
+            else sendPhoneImage(ClipboardImage(record.payload, forLan = true))
         }
     }
     fun onUserUnlocked() { applyAutomaticCopy() }
@@ -548,7 +575,7 @@ class BlePeripheralManager(private val context: Context) {
         pendingHistoryText = null
         sentLanToken = null
         if (!lan.connected || !incomingViaLan) incomingClipboard.clear()
-        state = state.copy(ready = false, authenticated = false, waiting = false,
+        state = state.copy(ready = false, authenticated = false, waiting = state.phoneSending,
             receivedBytes = if (lan.connected && incomingViaLan) state.receivedBytes else 0, incomingImageProgress = null, progress = 0f,
             copyStatus = if (lan.connected && incomingViaLan) state.copyStatus else "새 보안 연결 후 받는 내용부터 반영합니다.",
             delivery = if (state.waiting) "전송 취소됨" else state.delivery,
@@ -581,7 +608,7 @@ class BlePeripheralManager(private val context: Context) {
                 state = state.copy(delivered = state.delivered + 1, progress = 1f, delivery = "수신 앱에 전달 완료 · ${event.bytes}바이트")
             }
         }
-        state = state.copy(waiting = session?.waitingForContent == true)
+        state = state.copy(waiting = session?.waitingForContent == true || state.phoneSending)
         pump()
     }
     @Suppress("DEPRECATION")

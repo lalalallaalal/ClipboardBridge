@@ -43,6 +43,45 @@ class LanServer(private val context: Context,
     private var bound: Pair<Network, Inet4Address>? = null
     private var endpoint: Triple<ByteArray, Int, ByteArray>? = null
     private var running = false
+    private val outputLock = Any()
+    private val sender = Executors.newSingleThreadExecutor { r -> Thread(r, "ClipboardBridge-LAN-send").apply { isDaemon = true } }
+    private var phoneOutbox = LanPhoneOutbox() // Main only.
+    private var reverseSocket: SSLSocket? = null // Main only, identity isolates late callbacks.
+    private var phoneTimeout: Runnable? = null
+    private var phoneCompletion: ((Result<LanPhoneOutbox.Delivery>) -> Unit)? = null
+    private fun failPhone() {
+        phoneTimeout?.let(main::removeCallbacks); phoneTimeout = null
+        val callback = phoneCompletion; phoneCompletion = null; phoneOutbox = LanPhoneOutbox()
+        callback?.invoke(Result.failure(IOException("LAN transfer stopped")))
+    }
+    fun sendPhone(kind: Int, bytes: ByteArray, completion: (Result<LanPhoneOutbox.Delivery>) -> Unit): Boolean {
+        val client = reverseSocket ?: return false
+        if (!connected || client !== socket || phoneCompletion != null) return false
+        val request = try { phoneOutbox.begin(kind, bytes, SystemClock.elapsedRealtime()) } catch (_: Exception) { return false }
+        phoneCompletion = completion
+        val attempt = epoch
+        sender.execute {
+            try {
+                check(attempt == epoch && socket === client)
+                write(client, request.kind, request.id, request.bytes)
+            } catch (_: Exception) {
+                main.post { if (reverseSocket === client && phoneCompletion != null) { failPhone(); try { client.close() } catch (_: IOException) { } } }
+            }
+        }
+        val deadline = Runnable {
+            if (reverseSocket === client && phoneOutbox.expired(SystemClock.elapsedRealtime())) {
+                failPhone(); try { client.close() } catch (_: IOException) { }
+            }
+        }
+        phoneTimeout = deadline; main.postDelayed(deadline, 30000)
+        return true
+    }
+    private fun write(client: SSLSocket, kind: Int, id: Long, bytes: ByteArray = byteArrayOf()) {
+        val header = LanProtocol.Header(kind, id, bytes.size).bytes()
+        synchronized(outputLock) {
+            client.outputStream.write(header); client.outputStream.write(bytes); client.outputStream.flush()
+        }
+    }
     private var protocolStage = "TLS"
     private var registered = false
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -80,6 +119,7 @@ class LanServer(private val context: Context,
         stateChanged(false, "LAN 수신 중지됨")
     }
     private fun closeTransport() {
+        failPhone(); reverseSocket = null
         epoch++; activeEpoch = -1; permit = null; endpoint = null; bound = null
         try { socket?.close() } catch (_: IOException) { }
         try { listener?.close() } catch (_: IOException) { }
@@ -140,6 +180,7 @@ class LanServer(private val context: Context,
                         main.post {
                             if (attempt == epoch && running) {
                                 if (wasAuthenticated) permit = null
+                                if (reverseSocket === client) { failPhone(); reverseSocket = null }
                                 stateChanged(false, "LAN 재연결 대기")
                                 publishOffer()
                             }
@@ -161,7 +202,7 @@ class LanServer(private val context: Context,
         val target = endpoint ?: return
         if (connected || !running) return
         if (permit?.let { SystemClock.elapsedRealtime() < it.expires } == true) return
-        val offer = LanOffer(target.first, target.second, target.third, SecureProtocol.randomBytes(32))
+        val offer = LanOffer(target.first, target.second, target.third, SecureProtocol.randomBytes(32), version = 2)
         permit = LanTicket(offer, SystemClock.elapsedRealtime() + 60000)
         offerChanged(offer)
     }
@@ -170,10 +211,6 @@ class LanServer(private val context: Context,
         protocolStage = "TLS"
         client.startHandshake()
         val input = DataInputStream(client.inputStream)
-        fun write(kind: Int, id: Long, bytes: ByteArray = byteArrayOf()) {
-            client.outputStream.write(LanProtocol.Header(kind, id, bytes.size).bytes())
-            client.outputStream.write(bytes); client.outputStream.flush()
-        }
         protocolStage = "HELLO"
         val hello = LanProtocol.read(input, setOf(LanProtocol.HELLO))
         require(hello.first.kind == LanProtocol.HELLO)
@@ -182,13 +219,29 @@ class LanServer(private val context: Context,
         require(attempt == epoch && ticket.accept(hello.second, SystemClock.elapsedRealtime()))
         permit = null; activeEpoch = attempt
         client.soTimeout = 120000
-        main.post { if (attempt == epoch) { offerChanged(null); stateChanged(true, "LAN 보안 연결됨") } }
-        write(LanProtocol.WELCOME, 0)
+        write(client, LanProtocol.WELCOME, 0)
+        main.post { if (attempt == epoch && socket === client) {
+            failPhone(); reverseSocket = client
+            offerChanged(null); stateChanged(true, "LAN 보안 연결됨")
+        } }
         protocolStage = "DATA"
         var nextId = 1L
         while (attempt == epoch) {
-            val (header, bytes) = LanProtocol.read(input, setOf(LanProtocol.PROBE, LanProtocol.IMAGE, LanProtocol.TEXT, LanProtocol.PING))
-            if (header.kind == LanProtocol.PING) { write(LanProtocol.PONG, 0); continue }
+            val (header, bytes) = LanProtocol.read(input, setOf(LanProtocol.PROBE, LanProtocol.IMAGE, LanProtocol.TEXT, LanProtocol.PING, LanProtocol.PHONE_RECEIPT))
+            if (header.kind == LanProtocol.PING) { write(client, LanProtocol.PONG, 0); continue }
+            if (header.kind == LanProtocol.PHONE_RECEIPT) {
+                main.post {
+                    if (attempt == epoch && reverseSocket === client) {
+                        try {
+                            val delivered = phoneOutbox.complete(header.id, bytes, SystemClock.elapsedRealtime())
+                            phoneTimeout?.let(main::removeCallbacks); phoneTimeout = null
+                            val callback = checkNotNull(phoneCompletion); phoneCompletion = null
+                            callback(Result.success(delivered))
+                        } catch (_: Exception) { failPhone(); try { client.close() } catch (_: IOException) { } }
+                    }
+                }
+                continue
+            }
             require(header.kind in listOf(LanProtocol.PROBE, LanProtocol.IMAGE, LanProtocol.TEXT) && header.id == nextId)
             nextId++
             val status = if (header.kind == LanProtocol.PROBE) 0 else {
@@ -202,7 +255,7 @@ class LanServer(private val context: Context,
                 checkNotNull(result)
             }
             require(attempt == epoch)
-            write(LanProtocol.RECEIPT, header.id, byteArrayOf(status.toByte()) + SecureProtocol.hash(bytes))
+            write(client, LanProtocol.RECEIPT, header.id, byteArrayOf(status.toByte()) + SecureProtocol.hash(bytes))
         }
     }
     private fun identity(): Pair<SSLContext, ByteArray> {

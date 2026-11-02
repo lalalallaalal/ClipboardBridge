@@ -17,6 +17,9 @@ final class LanClient {
     private(set) var status = "LAN 연결 대기"
     private(set) var progress: Double = 0
     private(set) var diagnostic = ""
+    var onPhonePayload: ((LanProtocol.Kind, Data) async throws -> UInt8)?
+    private var incomingID: UInt64 = 1
+    private var incomingTask: Task<Void, Never>?
     var onChange: (() -> Void)?
     private var connection: NWConnection?
     private var offer: LanOffer?
@@ -82,6 +85,7 @@ final class LanClient {
         timeout?.cancel(); timeout = nil; heartbeat?.cancel(); heartbeat = nil
         connection?.stateUpdateHandler = nil; connection?.cancel(); connection = nil
         let old = pending; pending = nil
+        incomingTask?.cancel(); incomingTask = nil; incomingID = 1
         ready = false; sending = false; progress = 0; status = reason
         nextID = 1; helloSent = false
         old?.completion(.failure(SecureProtocol.Failure.notReady))
@@ -118,7 +122,10 @@ final class LanClient {
                 do {
                     guard error == nil, let bytes, bytes.count == 13 else { throw SecureProtocol.Failure.invalid }
                     let header = try LanProtocol.Header(bytes: bytes)
-                    guard self.ready ? [.receipt, .pong].contains(header.kind) : header.kind == .welcome else { throw SecureProtocol.Failure.invalid }
+                    guard self.ready ? [.receipt, .pong, .phoneText, .phoneImage].contains(header.kind) : header.kind == .welcome else { throw SecureProtocol.Failure.invalid }
+                    if header.kind == .phoneText || header.kind == .phoneImage {
+                        guard self.offer?.supportsPhoneSending == true, UInt64(header.id) == self.incomingID else { throw SecureProtocol.Failure.invalid }
+                    }
                     if header.length == 0 { try self.received(header, body: Data(), attempt: attempt) }
                     else {
                         self.connection?.receive(minimumIncompleteLength: header.length, maximumLength: header.length) { [weak self] body, _, _, error in
@@ -148,6 +155,22 @@ final class LanClient {
                     self.write(kind: .ping, id: 0, bytes: Data(), attempt: attempt)
                 }
             }
+        case .phoneText, .phoneImage:
+            guard let receive = onPhonePayload else { throw SecureProtocol.Failure.notReady }
+            incomingTask = Task { @MainActor [weak self] in
+                do {
+                    let status = try await receive(header.kind, body)
+                    guard let self, !Task.isCancelled, self.epoch == attempt, status <= 3 else { return }
+                    self.incomingID += 1
+                    self.write(kind: .phoneReceipt, id: header.id, bytes: Data([status]) + SecureProtocol.hash(body), attempt: attempt)
+                    self.incomingTask = nil
+                    self.receiveHeader(attempt)
+                } catch {
+                    guard let self, self.epoch == attempt else { return }
+                    self.stop(reason: "받은 내용을 검증하지 못했습니다. 다시 공유해 주세요.")
+                }
+            }
+            return
         case .pong: break
         case .receipt:
             guard let item = pending, item.id == header.id else { throw SecureProtocol.Failure.invalid }
