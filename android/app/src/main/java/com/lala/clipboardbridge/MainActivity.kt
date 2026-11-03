@@ -1,5 +1,10 @@
 package com.lala.clipboardbridge
 
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.graphics.drawable.Icon
+import com.lala.clipboardbridge.sharing.ClipboardSendTileService
+import com.lala.clipboardbridge.sharing.QuickSendActivity
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
@@ -28,6 +33,9 @@ import com.lala.clipboardbridge.ui.theme.ClipboardBridgeTheme
 
 class MainActivity : ComponentActivity() {
     private val ble by lazy { (application as ClipboardBridgeApplication).ble }
+    private val sharing by lazy { (application as ClipboardBridgeApplication).sharing }
+    private val receiverPreferences by lazy { (application as ClipboardBridgeApplication).receiverPreferences }
+    private var tileStatus by mutableStateOf("")
     private var visible = false
     private var showCode by mutableStateOf(false)
     private var startAfterLanPermission = false
@@ -82,6 +90,39 @@ class MainActivity : ComponentActivity() {
                             Text("S23 ↔ Mac · 암호화된 클립보드 공유")
                             Text(if (state.lanConnected) "고속 연결됨 — 클립보드 수신 가능" else state.status, style = MaterialTheme.typography.titleMedium)
                             Text(state.lanStatus)
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Switch(checked = sharing.immediate, onCheckedChange = sharing::updateImmediate)
+                                Text("공유하면 바로 보내기")
+                            }
+                            Text("켜면 다음 공유부터 추가 보내기 버튼 없이 전송합니다.", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = ::requestTile) { Text("빠른 설정 버튼 추가") }
+                                OutlinedButton(onClick = { startActivity(Intent(this@MainActivity, QuickSendActivity::class.java)) }) { Text("빠른 보내기") }
+                            }
+                            if (tileStatus.isNotEmpty()) Text(tileStatus, style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Switch(checked = receiverPreferences.alwaysOn, enabled = state.hasPairing,
+                                    onCheckedChange = { enabled ->
+                                        if (receiverPreferences.setAlwaysOn(enabled)) {
+                                            if (enabled) { showCode = false; requestStart() }
+                                            else BleReceiverService.stop(this@MainActivity)
+                                        } else ble.showMessage("상시 수신 설정을 저장하지 못했습니다. 다시 시도해 주세요.")
+                                    })
+                                Text("상시 수신 · 재부팅 후 자동 재개")
+                            }
+                            Text("켜고 수신을 시작하면 화면을 닫아도 대기합니다. 재부팅 후 첫 잠금 해제부터 재개합니다. ‘수신 중지’를 누르면 다시 시작할 때까지 자동 복구도 멈춥니다.", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    BleReceiverService.createNotificationChannel(this@MainActivity)
+                                    openSettings(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                        .putExtra(Settings.EXTRA_CHANNEL_ID, BleReceiverService.CHANNEL))
+                                }) { Text("알림 표시 설정") }
+                                OutlinedButton(onClick = {
+                                    openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
+                                }) { Text("배터리 설정") }
+                            }
+                            Text("수신 알림은 소리·진동·팝업 없이 표시합니다. 상태 표시줄 아이콘은 알림 설정에서 조절할 수 있습니다. 절전으로 자주 종료되면 배터리를 ‘제한 없음’으로 설정해 주세요. 시스템 실행 표시는 남을 수 있습니다.", style = MaterialTheme.typography.bodySmall)
                             if (Build.VERSION.SDK_INT >= 37 && !ble.hasLanPermission()) {
                                 OutlinedButton(onClick = { lanPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }) { Text("LAN 권한 허용") }
                             }
@@ -144,7 +185,10 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onStart() { visible = true; super.onStart() }
+    override fun onStart() {
+        visible = true; super.onStart()
+        if (!ble.state.receiverRunning) BleReceiverService.resumeIfEnabled(this)
+    }
     override fun onStop() {
         visible = false; showCode = false
         ble.setUiFocused(false)
@@ -153,6 +197,27 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         ble.setUiFocused(visible && hasFocus)
+    }
+    private fun requestTile() {
+        if (Build.VERSION.SDK_INT < 33) {
+            tileStatus = "상단 빠른 설정을 두 번 내리고 편집에서 ‘Mac으로 보내기’를 추가해 주세요."
+            return
+        }
+        try {
+            getSystemService(StatusBarManager::class.java).requestAddTileService(
+                ComponentName(this, ClipboardSendTileService::class.java), "Mac으로 보내기",
+                Icon.createWithResource(this, R.drawable.ic_bridge_notification), mainExecutor) { result ->
+                    tileStatus = when (result) {
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "빠른 설정에 ‘Mac으로 보내기’를 추가했습니다."
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "‘Mac으로 보내기’가 이미 추가돼 있습니다."
+                        else -> "추가되지 않았습니다. 빠른 설정 편집에서 직접 추가할 수 있습니다."
+                    }
+                }
+        } catch (_: RuntimeException) { tileStatus = "빠른 설정 편집에서 ‘Mac으로 보내기’를 직접 추가해 주세요." }
+    }
+    private fun openSettings(intent: Intent) {
+        try { startActivity(intent) }
+        catch (_: RuntimeException) { ble.showMessage("휴대폰 설정에서 ClipboardBridge의 알림·배터리 항목을 확인해 주세요.") }
     }
     private fun requestStart() {
         if (Build.VERSION.SDK_INT >= 37 && !ble.hasLanPermission() && !getPreferences(MODE_PRIVATE).getBoolean("lanAsked", false)) {

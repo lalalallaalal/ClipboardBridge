@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.os.UserManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.lala.clipboardbridge.ClipboardBridgeApplication
@@ -22,15 +23,19 @@ import com.lala.clipboardbridge.MainActivity
 import com.lala.clipboardbridge.R
 import com.lala.clipboardbridge.protocol.ReceiverFailure
 import com.lala.clipboardbridge.protocol.ReceiverRecovery
+import com.lala.clipboardbridge.protocol.ReceiverCommand
+import com.lala.clipboardbridge.protocol.ReceiverStartPolicy
 
-/** Started only by the visible Activity. Never reads an Android clipboard. */
+/** User-started receiver, optionally restored by Android after death/boot. Never reads a clipboard. */
 class BleReceiverService : Service() {
     private val ble get() = (application as ClipboardBridgeApplication).ble
+    private val preferences get() = (application as ClipboardBridgeApplication).receiverPreferences
     private val main = Handler(Looper.getMainLooper())
-    private var notificationText: String? = null
     private val recovery = ReceiverRecovery()
     private val finishIfInactive = Runnable {
-        if (recovery.enabled && !ble.state.active && ble.state.failure == ReceiverFailure.NONE) stopSelf()
+        if (recovery.enabled && !ble.state.active && ble.state.failure == ReceiverFailure.NONE) {
+            preferences.pause(); stopSelf()
+        }
     }
     private val retry = Runnable { attemptRecovery() }
     private val adapterReceiver = object : BroadcastReceiver() {
@@ -49,9 +54,7 @@ class BleReceiverService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "클립보드 백그라운드 수신", NotificationManager.IMPORTANCE_LOW)
-        )
+        createNotificationChannel(this)
         ContextCompat.registerReceiver(this, adapterReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply { addAction(Intent.ACTION_USER_PRESENT) }, ContextCompat.RECEIVER_EXPORTED)
         ble.onStateChanged = changed@ { state ->
             if (!recovery.enabled) return@changed
@@ -68,24 +71,41 @@ class BleReceiverService : Service() {
                     ReceiverFailure.NONE -> main.post(finishIfInactive)
                 }
             }
-            updateNotification(state)
         }
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) { stopSelf(); return START_NOT_STICKY }
-        if (intent?.action != START) { stopSelf(); return START_NOT_STICKY }
+        val command = when (intent?.action) {
+            START -> ReceiverCommand.USER_START
+            RESUME, null -> ReceiverCommand.SYSTEM_RESUME
+            STOP -> ReceiverCommand.STOP
+            else -> ReceiverCommand.UNKNOWN
+        }
+        if (command == ReceiverCommand.STOP) { preferences.pause(); stopSelf(); return START_NOT_STICKY }
+        // Unknown/stale starts never tear down an already running, explicitly started receiver.
+        if (command == ReceiverCommand.UNKNOWN) {
+            if (!recovery.enabled) stopSelf()
+            return if (recovery.enabled && preferences.alwaysOn && preferences.requested) START_STICKY else START_NOT_STICKY
+        }
+        ble.loadPairing()
+        if (!ReceiverStartPolicy.allows(command, preferences.alwaysOn, preferences.requested,
+                getSystemService(UserManager::class.java).isUserUnlocked, ble.state.hasPairing,
+                ble.hasPermissions(), command == ReceiverCommand.SYSTEM_RESUME && preferences.userStoppedSinceStart())) {
+            if (!recovery.enabled) stopSelf()
+            return START_NOT_STICKY
+        }
         try {
-            val notification = notification(if (ble.state.active) notificationText(ble.state) else "BLE 수신 준비 중")
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             recovery.start()
             ble.setReceiverRunning(true)
-            ble.start()
-            if (!ble.state.active && ble.state.failure == ReceiverFailure.NONE) stopSelf()
+            startRadio()
+            if (!ble.state.active && ble.state.failure == ReceiverFailure.NONE) { preferences.pause(); stopSelf() }
         } catch (_: RuntimeException) {
+            preferences.pause()
             ble.stop("백그라운드 수신을 시작하지 못했습니다. 권한과 Bluetooth를 확인한 뒤 앱에서 다시 시작해 주세요.")
             stopSelf()
+            return START_NOT_STICKY
         }
-        return START_NOT_STICKY
+        return if (preferences.alwaysOn && preferences.requested) START_STICKY else START_NOT_STICKY
     }
     override fun onDestroy() {
         recovery.stop()
@@ -108,31 +128,16 @@ class BleReceiverService : Service() {
         if (!recovery.enabled || ble.state.active) return
         recovery.consumed()
         if (!ble.hasPermissions()) { ble.stop("근처 기기 권한을 허용한 뒤 수신을 다시 시작해 주세요."); return }
+        startRadio()
+    }
+    private fun startRadio() {
         if (!ble.isBluetoothEnabled()) {
             ble.stop("Bluetooth가 꺼졌습니다. 켜지면 수신을 재개합니다.", ReceiverFailure.WAIT_FOR_BLUETOOTH)
             return
         }
         ble.start()
     }
-    private fun updateNotification(state: PeripheralState) {
-        val text = notificationText(state)
-        if (notificationText != text) {
-            notificationText = text
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
-        }
-    }
-
-    private fun notificationText(state: PeripheralState) = when {
-        state.lanConnected && state.automaticCopy -> "LAN 보안 연결됨 · 받은 내용 자동 복사 켜짐"
-        state.lanConnected -> "LAN 보안 연결됨 · 자동 복사 꺼짐"
-        state.authenticated && state.automaticCopy -> "보안 연결됨 · 받은 내용 자동 복사 켜짐"
-        state.authenticated -> "보안 연결됨 · 자동 복사 꺼짐"
-        state.ready -> "기기 인증 중"
-        !state.active && state.failure == ReceiverFailure.WAIT_FOR_BLUETOOTH -> "Bluetooth 켜짐 대기 · 수신 중지 가능"
-        !state.active -> "연결 복구 중 · 잠시 후 자동 재시도"
-        else -> "Mac 연결 대기 · 앱을 닫아도 수신 서비스를 유지합니다."
-    }
-    private fun notification(text: String): Notification {
+    private fun notification(): Notification {
         val open = PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1,
@@ -140,21 +145,49 @@ class BleReceiverService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_bridge_notification)
             .setContentTitle("ClipboardBridge")
-            .setContentText(text)
+            .setContentText("백그라운드 수신 켜짐 · 앱에서 연결 상태 확인")
             .setContentIntent(open)
             .setOngoing(true).setOnlyAlertOnce(true)
+            .setSilent(true).setPriority(NotificationCompat.PRIORITY_LOW)
+            .setShowWhen(false).setLocalOnly(true).setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .addAction(0, "수신 중지", stop)
             .build()
     }
     companion object {
-        private const val CHANNEL = "clipboard_receiver"
+        const val CHANNEL = "clipboard_receiver"
         private const val NOTIFICATION_ID = 1001
         private const val START = "com.lala.clipboardbridge.START_RECEIVER"
+        private const val RESUME = "com.lala.clipboardbridge.RESUME_RECEIVER"
         private const val STOP = "com.lala.clipboardbridge.STOP_RECEIVER"
-        fun start(context: Context) = ContextCompat.startForegroundService(context,
-            Intent(context, BleReceiverService::class.java).setAction(START))
-        fun stop(context: Context) { context.stopService(Intent(context, BleReceiverService::class.java)) }
+        fun createNotificationChannel(context: Context) {
+            context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL, "클립보드 백그라운드 수신", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "소리·진동 없이 수신 실행과 중지 버튼만 표시합니다."
+                    setSound(null, null); enableVibration(false); enableLights(false); setShowBadge(false)
+                })
+        }
+        fun start(context: Context) {
+            val preferences = (context.applicationContext as ClipboardBridgeApplication).receiverPreferences
+            check(preferences.requestStart()) { "Receiver preference unavailable" }
+            try { ContextCompat.startForegroundService(context, Intent(context, BleReceiverService::class.java).setAction(START)) }
+            catch (error: RuntimeException) { preferences.pause(); throw error }
+        }
+        fun stop(context: Context) {
+            val preferences = (context.applicationContext as ClipboardBridgeApplication).receiverPreferences
+            preferences.pause()
+            context.stopService(Intent(context, BleReceiverService::class.java))
+        }
+        fun resumeIfEnabled(context: Context) {
+            val app = context.applicationContext as ClipboardBridgeApplication
+            val preferences = app.receiverPreferences
+            if (!preferences.alwaysOn || !preferences.requested ||
+                !context.getSystemService(UserManager::class.java).isUserUnlocked || preferences.userStoppedSinceStart()) return
+            app.ble.loadPairing()
+            if (!app.ble.state.hasPairing || !app.ble.hasPermissions()) return
+            try { ContextCompat.startForegroundService(context, Intent(context, BleReceiverService::class.java).setAction(RESUME)) }
+            catch (_: RuntimeException) { app.ble.showMessage("자동 수신 재개가 제한됐습니다. 앱에서 수신을 시작해 주세요.") }
+        }
     }
 }

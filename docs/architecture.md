@@ -1,10 +1,47 @@
 # ClipboardBridge architecture — encrypted clipboard sharing
 
+## Optional persistent Android receiver — 2026-11-03
+
+An opt-in always-on flag plus a separate active user request control sticky service
+recovery. App/notification Stop clears the request before stopping the service;
+disabling always-on clears both. A private, credential-storage-only boot/update
+receiver resumes only a paired, permitted, unlocked user with an active opt-in.
+Recent user-initiated exits suppress automatic restoration on API 34+. No clipboard
+payload is persisted for replay, and this adds no new BLE/LAN protocol messages.
+
+The existing LOW notification channel uses a silent, fixed, local-only notification
+with a Stop action, avoiding updates on every connection change. System settings
+control minimization/icons and existing user channel choices remain intact.
+Sticky recovery is best effort. S23 package-update, actual reboot/first unlock and
+post-reboot SIGKILL recovery passed; the earlier development session's failed kills
+remain documented without claiming a confirmed cause. See [scope and validation](android-always-on.md).
+
+## Quick send and recovery — 2026-11-03
+
+Android offers an opt-in “공유하면 바로 보내기” preference (default off). Each new
+sharesheet item can make one automatic attempt after the Activity is visible,
+focused, unlocked, prepared and connected. Cancellation, leaving/focus loss,
+recreation or a 15-second deadline prevents a later automatic replay. Toggling
+the preference applies to future selections only. Manual sending remains available.
+
+The “Mac으로 보내기” Quick Settings tile opens a non-exported QuickSendActivity;
+the system binds its exported TileService through BIND_QUICK_SETTINGS_TILE. The
+service never reads clipboard contents. The focused, unlocked Activity reads one
+text/image item for this explicit user action, using existing bounds and URI
+validation. Returning to the Activity does not reread or resend; explicit reread
+starts a new selection. No new permission, background clipboard monitor or wire
+format is introduced. See [quick-send plan and results](quick-send-plan.md).
+
+A previously ready Mac TLS client entering Network.framework waiting immediately
+invalidates its sendable state and awaits a fresh BLE-authenticated offer. Healthy
+LAN clipboard observation stays at 100 ms during BLE recovery. Certificate/token
+validation remains unchanged; interrupted work is never replayed automatically.
+
 ## Galaxy → Mac sharesheet — 2026-11-02
 
 Android's exported ShareActivity accepts one ACTION_SEND text/plain or image/*
 item. It previews only the selected payload, normalizes bounded content-URI image
-input off-main and sends on explicit confirmation. No gallery-wide permission,
+input off-main and sends on confirmation or the opt-in quick-send action above. No gallery-wide permission,
 background clipboard read, Wi-Fi Direct or new network role is added.
 
 The existing TLS connection now carries independent phone-direction IDs and

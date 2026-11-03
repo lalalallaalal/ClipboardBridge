@@ -292,7 +292,7 @@ final class BLECentralManager: NSObject, ObservableObject {
         let epoch = generation
         ticker = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                let busy = (self?.autoForwardEnabled == true && self?.authenticated == true) || self?.waiting == true || self?.phaseDeadline != nil || self?.inFlight != nil
+                let busy = (self?.autoForwardEnabled == true && (self?.authenticated == true || self?.lanReady == true)) || self?.waiting == true || self?.phaseDeadline != nil || self?.inFlight != nil
                 do { try await Task.sleep(for: .milliseconds(busy ? 100 : 1000)) } catch { return }
                 guard let self, self.generation == epoch, self.active else { return }
                 self.tick()

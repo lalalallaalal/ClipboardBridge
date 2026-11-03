@@ -62,6 +62,11 @@ final class LanClient {
                     self.receiveHeader(attempt)
                 case .waiting(let error):
                     self.diagnostic = self.code(error)
+                    // A previously usable path must not stay sendable while the OS waits for a network.
+                    if self.ready {
+                        self.stop(reason: "네트워크 변경 — 새 보안 연결을 기다립니다.")
+                        return
+                    }
                     if case .tls = error { self.status = "LAN TLS 인증 대기 — 연결 진단을 확인해 주세요." }
                     else { self.status = "LAN 접근 대기 — 로컬 네트워크 권한과 같은 공유기 연결을 확인해 주세요." }
                     self.onChange?()
