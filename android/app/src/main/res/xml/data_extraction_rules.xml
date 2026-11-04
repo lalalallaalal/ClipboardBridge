@@ -6,6 +6,7 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="clipboardbridge.receiver.xml" />
+        <exclude domain="sharedpref" path="clipboardbridge.screenshots.xml" />
         <!-- TODO: Use <include> and <exclude> to control what is backed up.
         <include .../>
         <exclude .../>
@@ -13,6 +14,7 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="clipboardbridge.receiver.xml" />
+        <exclude domain="sharedpref" path="clipboardbridge.screenshots.xml" />
     </device-transfer>
     <!--
     <device-transfer>

@@ -19,6 +19,7 @@ final class BridgeAppModel: ObservableObject {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 760),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.title = "ClipboardBridge"
+            window.appearance = NSAppearance(named: .aqua)
             window.identifier = NSUserInterfaceItemIdentifier("ClipboardBridge.settings")
             window.contentViewController = NSHostingController(rootView: ContentView(model: self, ble: ble))
             window.isReleasedWhenClosed = false

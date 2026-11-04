@@ -25,6 +25,7 @@ import com.lala.clipboardbridge.protocol.ReceiverFailure
 import com.lala.clipboardbridge.protocol.ReceiverRecovery
 import com.lala.clipboardbridge.protocol.ReceiverCommand
 import com.lala.clipboardbridge.protocol.ReceiverStartPolicy
+import com.lala.clipboardbridge.capture.ScreenshotForwarder
 
 /** User-started receiver, optionally restored by Android after death/boot. Never reads a clipboard. */
 class BleReceiverService : Service() {
@@ -32,6 +33,7 @@ class BleReceiverService : Service() {
     private val preferences get() = (application as ClipboardBridgeApplication).receiverPreferences
     private val main = Handler(Looper.getMainLooper())
     private val recovery = ReceiverRecovery()
+    private val captures by lazy { ScreenshotForwarder(this, ble, (application as ClipboardBridgeApplication).screenshots) }
     private val finishIfInactive = Runnable {
         if (recovery.enabled && !ble.state.active && ble.state.failure == ReceiverFailure.NONE) {
             preferences.pause(); stopSelf()
@@ -41,7 +43,9 @@ class BleReceiverService : Service() {
     private val adapterReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (!recovery.enabled) return
-            if (intent?.action == Intent.ACTION_USER_PRESENT) { ble.onUserUnlocked(); return }
+            if (intent?.action == Intent.ACTION_USER_PRESENT) { ble.onUserUnlocked(); captures.screenOn(); return }
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) { captures.screenOff(); return }
+            if (intent?.action == Intent.ACTION_SCREEN_ON) { captures.screenOn(); return }
             if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
             val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
             if (state == BluetoothAdapter.STATE_ON && !ble.state.active && ble.state.failure == ReceiverFailure.WAIT_FOR_BLUETOOTH) {
@@ -55,9 +59,13 @@ class BleReceiverService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel(this)
-        ContextCompat.registerReceiver(this, adapterReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply { addAction(Intent.ACTION_USER_PRESENT) }, ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(this, adapterReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply {
+            addAction(Intent.ACTION_USER_PRESENT); addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON)
+        }, ContextCompat.RECEIVER_EXPORTED)
+        (application as ClipboardBridgeApplication).screenshots.onChange = { captures.sync(ble.state) }
         ble.onStateChanged = changed@ { state ->
             if (!recovery.enabled) return@changed
+            captures.sync(state)
             if (state.authenticated) recovery.authenticated()
             if (state.active) {
                 main.removeCallbacks(finishIfInactive)
@@ -109,6 +117,8 @@ class BleReceiverService : Service() {
     }
     override fun onDestroy() {
         recovery.stop()
+        (application as ClipboardBridgeApplication).screenshots.onChange = null
+        captures.close()
         ble.onStateChanged = null
         main.removeCallbacksAndMessages(null)
         unregisterReceiver(adapterReceiver)

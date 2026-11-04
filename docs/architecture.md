@@ -1,5 +1,32 @@
 # ClipboardBridge architecture — encrypted clipboard sharing
 
+## New Android images — 2026-11-03
+
+The receiver service owns an opt-in file observer in screenshot-folder mode or a
+MediaStore observer in full-image mode. The user first approved screenshot-only
+folder access and verified real capture→Mac paste, then requested camera/download
+images too. Full mode requires explicit READ_MEDIA_IMAGES permission; partial
+selected-photo access does not enable future full-image observation.
+
+Folder mode takes a metadata baseline and never opens old file contents. Full mode
+uses a volume version/generation baseline and accepts only later GENERATION_ADDED
+rows, excluding pending/trash. Database reset/version changes fail closed. Both
+share bounded stabilization/dedup/latest-first preparation and existing TLS image/
+receipt/history paths. No ClipboardManager polling, new network role or video/all-file
+permission is added. Whole mode can read new images while soft-locked after first
+unlock; folder mode re-baselines on unlock. See [folder mode](android-screenshot-auto-send.md)
+and [new-image mode](android-new-images-auto-send.md).
+
+## Simplified light interface — 2026-11-03
+
+Both apps use a light ivory/mint/lavender palette with Share, History and Settings
+navigation. Primary sharing actions and connection state stay on Share; automation,
+pairing and diagnostics move to Settings. Background lifetime and wire formats are
+unchanged. Mac validates the existing 32-character ASCII hex format with explicit
+show/hide, invalid-position/count feedback and distinct Keychain save errors.
+Visibility resets on window/app focus loss and navigation; codes are never logged.
+See [UI scope, validation and remaining checks](ui-refresh.md).
+
 ## Optional persistent Android receiver — 2026-11-03
 
 An opt-in always-on flag plus a separate active user request control sticky service

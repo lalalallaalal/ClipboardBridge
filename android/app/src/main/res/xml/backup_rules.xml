@@ -7,6 +7,7 @@
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="clipboardbridge.receiver.xml" />
+    <exclude domain="sharedpref" path="clipboardbridge.screenshots.xml" />
     <!--
    <include domain="sharedpref" path="."/>
    <exclude domain="sharedpref" path="device.xml"/>

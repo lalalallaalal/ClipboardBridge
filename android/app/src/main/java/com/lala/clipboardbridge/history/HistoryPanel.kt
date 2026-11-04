@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -18,17 +20,22 @@ import java.util.UUID
 fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Boolean, actionStatus: String,
     onCopy: (UUID) -> Unit, onResend: (UUID) -> Unit) {
     var confirmClear by remember { mutableStateOf(false) }
-    Text("공유 기록", style = MaterialTheme.typography.headlineMedium)
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Switch(checked = history.enabled, onCheckedChange = history::updateEnabled)
-        Text("공유 기록 보관")
-    }
-    Text("최근 7일 · 최대 100개 · 128 MiB. 이 앱으로 실제 공유한 항목만 이 기기에 암호화해 저장합니다.")
-    Text(history.status, style = MaterialTheme.typography.bodySmall)
+    var management by remember { mutableStateOf(false) }
+    Text("함께 나눈 내용을 시간순으로 모았어요.", style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
     Text(actionStatus, style = MaterialTheme.typography.bodySmall)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedButton(onClick = history::refresh) { Text("새로고침") }
-        TextButton(onClick = { confirmClear = true }) { Text("전체 삭제") }
+        TextButton(onClick = { management = !management }) { Text(if (management) "기록 설정 접기" else "기록 설정") }
+    }
+    if (management) {
+        com.lala.clipboardbridge.ui.BridgeCard {
+            com.lala.clipboardbridge.ui.SettingSwitch("공유 기록 보관", "최근 7일 · 최대 100개 · 128 MiB",
+                history.enabled, onChange = history::updateEnabled)
+            Text("이 앱으로 실제 공유한 항목만 이 기기에 암호화해 저장합니다.", style = MaterialTheme.typography.bodySmall)
+            Text(history.status, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { confirmClear = true }) { Text("전체 삭제") }
+        }
     }
     if (history.entries.isEmpty()) Text("공유 기록이 없습니다. 앞으로 주고받는 텍스트·이미지가 여기에 표시됩니다.")
     val zone = ZoneId.systemDefault()
@@ -40,8 +47,9 @@ fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Bool
             else -> day.format(DateTimeFormatter.ofPattern("yyyy.MM.dd"))
         }, style = MaterialTheme.typography.titleMedium)
         for (row in rows) key(row.id) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     val time = Instant.ofEpochMilli(row.timestamp).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm:ss"))
                     val direction = if (row.direction == HistoryDirection.TO_PHONE) "Mac → Galaxy" else "Galaxy → Mac"
                     Text("$time · $direction", style = MaterialTheme.typography.labelMedium)

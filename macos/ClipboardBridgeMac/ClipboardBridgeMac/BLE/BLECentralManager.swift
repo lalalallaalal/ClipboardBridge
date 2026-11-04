@@ -204,14 +204,16 @@ final class BLECentralManager: NSObject, ObservableObject {
         } catch { status = "키체인에서 연결 코드를 불러오지 못했습니다. 코드를 다시 등록해 주세요." }
     }
     func savePairing(_ code: String) -> Bool {
+        let value: Data
+        do { value = try SecureProtocol.parseSecret(code) }
+        catch { status = "코드 형식을 확인해 주세요. 공백·하이픈을 제외한 32자리 숫자 0–9와 영문 A–F가 필요합니다."; return false }
         do {
-            let value = try SecureProtocol.parseSecret(code)
             stop()
             try pairingStore.save(value)
             secret = value; hasPairing = true; credentialsLoaded = true
             status = "연결 코드를 키체인에 저장했습니다. S23 서버를 검색해 주세요."
             return true
-        } catch { status = "32자리 연결 코드를 확인해 주세요. 키체인 저장 권한도 필요합니다."; return false }
+        } catch { status = "연결 코드를 키체인에 저장하지 못했습니다. 키체인 접근 권한을 확인하고 다시 저장해 주세요."; return false }
     }
     func forgetPairing() {
         stop()
