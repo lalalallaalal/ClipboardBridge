@@ -25,4 +25,15 @@ class SharePolicyTest {
         assertThrows(IllegalArgumentException::class.java) { SharePolicy.targetSize(0,1) }
         assertThrows(IllegalArgumentException::class.java) { SharePolicy.targetSize(32768,32768) }
     }
+    @Test fun photoBudgetKeepsAspectAndSmallPhotosWhileScreenshotsKeepTheirPixels() {
+        for (mime in listOf("image/jpeg", "image/heic", "image/heif")) {
+            assertEquals(2560 to 1920, SharePolicy.targetSize(4000, 3000, mime))
+            assertEquals(1920 to 2560, SharePolicy.targetSize(3000, 4000, mime))
+            assertEquals(1080 to 2340, SharePolicy.targetSize(1080, 2340, mime))
+            assertEquals(800 to 480, SharePolicy.targetSize(800, 480, mime))
+            val square = SharePolicy.targetSize(8000, 8000, mime)
+            assertTrue(square.first.toLong() * square.second <= SharePolicy.PHOTO_MAX_PIXELS)
+        }
+        assertEquals(4000 to 3000, SharePolicy.targetSize(4000, 3000, "image/png"))
+    }
 }

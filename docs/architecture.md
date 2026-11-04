@@ -1,5 +1,15 @@
 # ClipboardBridge architecture — encrypted clipboard sharing
 
+## Android image preparation speed — 2026-11-04
+
+The latest user preference favors fast everyday sharing with readable screenshot
+text and useful photo detail. Android keeps compliant PNG pixel/color/alpha chunks
+after bounded chunk/CRC checks and full pixel decoding, avoiding re-encoding.
+EXIF orientation, animation and unknown chunks use the normalizer instead. JPEG/
+HEIF photos decode directly within 2560px/6MP; PNG screenshots retain their previous
+limits. Existing TLS/PNG framing, receipts and encrypted history remain compatible.
+See [policy, S23 measurements and remaining quality checks](image-preparation-speed.md).
+
 ## New Android images — 2026-11-03
 
 The receiver service owns an opt-in file observer in screenshot-folder mode or a

@@ -7,10 +7,16 @@ import kotlin.math.sqrt
 
 object SharePolicy {
     const val MAX_SOURCE = 32 * 1024 * 1024
+    const val PHOTO_MAX_EDGE = 2560
+    const val PHOTO_MAX_PIXELS = 6_000_000L
     fun validUri(scheme: String?, authority: String?, length: Int) = scheme == "content" && !authority.isNullOrBlank() && length <= 4096
-    fun targetSize(width: Int, height: Int): Pair<Int, Int> {
+    fun targetSize(width: Int, height: Int, mime: String? = null): Pair<Int, Int> {
         require(width in 1..32768 && height in 1..32768 && width.toLong() * height <= 100_000_000)
-        val scale = minOf(1.0, 8192.0 / maxOf(width, height), sqrt(ClipboardImage.MAX_PIXELS.toDouble() / (width.toDouble() * height)))
+        // PNG/screenshots keep the existing pixel budget. JPEG/HEIF photos favor quick everyday viewing.
+        val photo = mime in setOf("image/jpeg", "image/heic", "image/heif")
+        val edge = if (photo) PHOTO_MAX_EDGE else ClipboardImage.LAN_MAX_DIMENSION
+        val pixels = if (photo) PHOTO_MAX_PIXELS else ClipboardImage.MAX_PIXELS
+        val scale = minOf(1.0, edge.toDouble() / maxOf(width, height), sqrt(pixels.toDouble() / (width.toDouble() * height)))
         return maxOf(1, (width * scale).toInt()) to maxOf(1, (height * scale).toInt())
     }
     fun boundedRead(input: InputStream, limit: Int = MAX_SOURCE): ByteArray {

@@ -23,13 +23,20 @@ object ShareReader {
             }
         }
         cancel.throwIfCanceled()
-        var bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
-            val (width, height) = SharePolicy.targetSize(info.size.width, info.size.height)
+        val passthrough = PngPassthrough.clean(bytes, cancel::throwIfCanceled)
+        var bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(passthrough ?: bytes))) { decoder, info, _ ->
+            val (width, height) = SharePolicy.targetSize(info.size.width, info.size.height, info.mimeType)
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             decoder.setTargetSize(width, height)
             decoder.setOnPartialImageListener { false }
         }
         try {
+            cancel.throwIfCanceled()
+            if (passthrough != null) {
+                val image = ClipboardImage(passthrough, forLan = true)
+                require(bitmap.width == image.width && bitmap.height == image.height)
+                return image // Keep pixel/color/alpha data; no PNG compression pass.
+            }
             while (true) {
                 cancel.throwIfCanceled()
                 val output = object : ByteArrayOutputStream() {
