@@ -66,6 +66,15 @@ private actor HistoryWorker {
         guard try store.list().contains(where: { $0.id == id }) else { throw SecureProtocol.Failure.invalid }
         return try store.read(id)
     }
+    func previewImage(_ id: UUID) throws -> CGImage {
+        try Task.checkCancellation()
+        let record = try read(id)
+        guard record.kind == .image,
+              let source = CGImageSourceCreateWithData(record.payload as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        else { throw SecureProtocol.Failure.invalid }
+        return image
+    }
     func delete(_ id: UUID) throws { try storage().delete(id) }
     func clear() throws {
         // Also works when the key is unavailable. Only this dedicated local history folder is affected.
@@ -137,6 +146,10 @@ final class HistoryStore: ObservableObject {
             do { completion(try await self.worker.read(id)) }
             catch { self.status = "기록이 만료·삭제되었거나 읽을 수 없습니다."; try? await self.reload() }
         }
+    }
+    func previewImage(_ id: UUID) async throws -> CGImage {
+        await tail?.value
+        return try await worker.previewImage(id)
     }
     func delete(_ id: UUID) {
         enqueue { [weak self] in

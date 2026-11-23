@@ -46,7 +46,7 @@ struct ContentView: View {
             Picker("화면", selection: $page) {
                 Text("공유").tag(0); Text("기록").tag(1); Text("설정").tag(2)
             }.pickerStyle(.segmented).labelsHidden().padding(.horizontal, 28).padding(.bottom, 8)
-            if page == 1 { HistoryView(ble: ble, history: ble.history) }
+            if page == 1 { HistoryView(ble: ble, history: ble.history, imageWindow: model.historyImages) }
             else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {

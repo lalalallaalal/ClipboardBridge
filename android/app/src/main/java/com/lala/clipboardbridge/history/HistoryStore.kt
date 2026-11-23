@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import androidx.core.graphics.scale
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.KeyStore
@@ -20,6 +21,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlin.coroutines.resume
 
 class HistoryStore(context: Context) {
     private val preferences = context.getSharedPreferences("clipboardbridge.history", Context.MODE_PRIVATE)
@@ -104,13 +106,31 @@ class HistoryStore(context: Context) {
             }
         } finally { if (source !== image) source.recycle(); image.recycle() }
     }
+    private fun readRecord(id: UUID): HistoryRecord {
+        val store = storage()
+        check(store.list().any { it.id == id })
+        return store.read(id)
+    }
     fun read(id: UUID, completion: (HistoryRecord) -> Unit) {
         worker.execute {
             try {
-                val store = storage(); check(store.list().any { it.id == id })
-                val record = store.read(id)
+                val record = readRecord(id)
                 main.post { completion(record) }
             } catch (_: Exception) { failed("기록이 만료·삭제되었거나 읽을 수 없습니다."); runCatching { publish() } }
+        }
+    }
+    suspend fun previewImage(id: UUID): Bitmap? = suspendCancellableCoroutine { continuation ->
+        worker.execute {
+            if (!continuation.isActive) return@execute
+            val bitmap = try {
+                val record = readRecord(id)
+                if (record.kind == HistoryKind.IMAGE && continuation.isActive) {
+                    BitmapFactory.decodeByteArray(record.payload, 0, record.payload.size)
+                } else null
+            } catch (_: Exception) {
+                null
+            }
+            continuation.resume(bitmap)
         }
     }
     fun delete(id: UUID) {

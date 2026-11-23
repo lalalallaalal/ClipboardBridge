@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class BridgeAppModel: ObservableObject {
     let ble = BLECentralManager()
+    let historyImages = HistoryImageWindow()
     @Published private(set) var launchAtLogin = false
     @Published private(set) var loginNeedsApproval = false
     @Published private(set) var loginBusy = false
