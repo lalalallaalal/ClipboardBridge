@@ -2,6 +2,7 @@ package com.lala.clipboardbridge.history
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +39,11 @@ fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Bool
     var confirmClear by remember { mutableStateOf(false) }
     var management by remember { mutableStateOf(false) }
     var selectedImage by rememberSaveable { mutableStateOf<UUID?>(null) }
+    val context = LocalContext.current.applicationContext
+    // The status line lives in the collapsed settings card, so confirm each save with a toast.
+    val saveImage: (UUID) -> Unit = { id ->
+        history.saveImage(id) { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
+    }
     Text("함께 나눈 내용을 시간순으로 모았어요.", style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     Text(actionStatus, style = MaterialTheme.typography.bodySmall)
@@ -81,8 +88,10 @@ fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Bool
                             OutlinedButton(onClick = { selectedImage = row.id }) { Text("이미지 크게 보기") }
                         }
                     } else Text(row.preview, maxLines = 3)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Four actions do not fit one line on a phone; wrap instead of clipping the last one.
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { onCopy(row.id) }) { Text("복사") }
+                        if (row.kind == HistoryKind.IMAGE) OutlinedButton(onClick = { saveImage(row.id) }) { Text("저장") }
                         OutlinedButton(onClick = { onResend(row.id) }, enabled = if (row.kind == HistoryKind.IMAGE) canResendImage else canResend) { Text("다시 보내기") }
                         TextButton(onClick = { history.delete(row.id) }) { Text("삭제") }
                     }
@@ -91,7 +100,7 @@ fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Bool
         }
     }
     selectedImage?.let { id ->
-        HistoryImagePreview(history, id, onClose = { selectedImage = null })
+        HistoryImagePreview(history, id, onSave = { saveImage(id) }, onClose = { selectedImage = null })
     }
     if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false },
         title = { Text("이 Galaxy의 공유 기록을 모두 삭제할까요?") },
@@ -101,7 +110,7 @@ fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Bool
 }
 
 @Composable
-private fun HistoryImagePreview(history: HistoryStore, id: UUID, onClose: () -> Unit) {
+private fun HistoryImagePreview(history: HistoryStore, id: UUID, onSave: () -> Unit, onClose: () -> Unit) {
     var image by remember(id) { mutableStateOf<Bitmap?>(null) }
     var loading by remember(id) { mutableStateOf(true) }
     var zoom by remember(id) { mutableFloatStateOf(1f) }
@@ -123,6 +132,9 @@ private fun HistoryImagePreview(history: HistoryStore, id: UUID, onClose: () -> 
                             offset = Offset.Zero
                         }, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
                             Text(if (zoom > 1f) "화면에 맞추기" else "확대")
+                        }
+                        TextButton(onClick = onSave, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                            Text("저장")
                         }
                     }
                     TextButton(onClick = onClose, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {

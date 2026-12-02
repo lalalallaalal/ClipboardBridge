@@ -1,5 +1,23 @@
 # ClipboardBridge architecture — encrypted clipboard sharing
 
+## History photo viewer and save — 2026-12-02
+
+Tapping a history photo opens the archived image locally; no peer connection is
+needed. Mac uses a separate window (1–4× zoom, drag, pinch, wheel, 90° rotation);
+Galaxy uses a full-screen viewer (pinch, double-tap, pan). Rotation is view-only.
+
+**저장** on image cards and in both viewers exports the archived PNG bytes unchanged.
+The encrypted record, BLE/LAN wire formats and history storage are untouched.
+
+- Mac: the system save panel chooses the location. The sandbox entitlement changed
+  from user-selected read-only to **user-selected read-write**; the app can write
+  only the file the user picks. No Downloads/Pictures-wide access is added.
+- Galaxy: MediaStore insert into `Pictures/ClipboardBridge`, pending until fully
+  written. No new permission (API 29+ own-media insert).
+- Full new-image mode skips rows in that album. Saved copies were already shared,
+  so they are never auto-sent back to the Mac. Screenshot-folder mode watches other
+  folders and is unaffected.
+
 ## Android image preparation speed — 2026-11-04
 
 The latest user preference favors fast everyday sharing with readable screenshot

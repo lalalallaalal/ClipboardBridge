@@ -1,10 +1,12 @@
 package com.lala.clipboardbridge.history
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.compose.runtime.getValue
@@ -32,6 +34,7 @@ class HistoryStore(context: Context) {
     var status by mutableStateOf("앞으로 공유한 항목을 이 기기에 암호화해 보관합니다.")
         private set
     private val directory = File(context.noBackupFilesDir, "shared-history-v1")
+    private val resolver = context.applicationContext.contentResolver
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "ClipboardBridge-History").apply { isDaemon = true } }
     private var archive: HistoryArchive? = null // Worker only.
@@ -131,6 +134,34 @@ class HistoryStore(context: Context) {
                 null
             }
             continuation.resume(bitmap)
+        }
+    }
+    /** Explicit user export into the gallery. The encrypted record is unchanged; needs no storage permission. */
+    fun saveImage(id: UUID, completion: (String) -> Unit) {
+        worker.execute {
+            val saved = try { export(readRecord(id)); true } catch (_: Exception) { runCatching { publish() }; false }
+            main.post {
+                status = if (saved) "갤러리의 ClipboardBridge 앨범에 저장했습니다."
+                    else "이미지를 저장하지 못했습니다. 기록이 만료됐거나 저장 공간이 부족할 수 있어요."
+                completion(status)
+            }
+        }
+    }
+    private fun export(record: HistoryRecord) {
+        check(record.kind == HistoryKind.IMAGE)
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, SavedImages.fileName(record.timestamp))
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, SavedImages.ALBUM)
+            put(MediaStore.Images.Media.IS_PENDING, 1) // Hidden from the gallery and the watcher until complete.
+        }
+        val uri = checkNotNull(resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values))
+        try {
+            checkNotNull(resolver.openOutputStream(uri)).use { it.write(record.payload) }
+            check(resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null) == 1)
+        } catch (error: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw error
         }
     }
     fun delete(id: UUID) {

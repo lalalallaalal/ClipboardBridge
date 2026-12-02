@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct HistoryView: View {
     @ObservedObject var ble: BLECentralManager
@@ -62,6 +63,10 @@ struct HistoryView: View {
                                         }
                                         HStack {
                                             Button("복사") { ble.copyHistory(row.id) }
+                                            if row.kind == .image {
+                                                Button("저장") { HistoryImageExport.run(row.id, from: history) }
+                                                    .help("이미지를 파일로 저장")
+                                            }
                                             Button("다시 보내기") { ble.resendHistory(row.id) }
                                                 .disabled(ble.waiting || (row.kind == .image ? !ble.lanReady : !ble.canShare))
                                             Spacer()
@@ -85,6 +90,25 @@ struct HistoryView: View {
         if Calendar.current.isDateInToday(day) { return "오늘" }
         if Calendar.current.isDateInYesterday(day) { return "어제" }
         return day.formatted(date: .abbreviated, time: .omitted)
+    }
+}
+
+/// Saves one archived image where the user chooses. Only that explicit choice becomes writable in the sandbox.
+@MainActor
+enum HistoryImageExport {
+    static func run(_ id: UUID, from history: HistoryStore, done: @escaping (Bool) -> Void = { _ in }) {
+        let panel = NSSavePanel()
+        panel.title = "이미지 저장"
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        let shared = history.entries.first(where: { $0.id == id })?.date ?? Date()
+        panel.nameFieldStringValue = HistorySummary.exportFileName(for: shared)
+        func finish(_ response: NSApplication.ModalResponse) {
+            guard response == .OK, let url = panel.url else { return }
+            Task { done(await history.exportImage(id, to: url)) }
+        }
+        if let window = NSApp.keyWindow { panel.beginSheetModal(for: window) { finish($0) } }
+        else { panel.begin { finish($0) } }
     }
 }
 
@@ -134,6 +158,7 @@ private struct HistoryImagePreview: View {
     @State private var failed = false
     @State private var zoom = 1.0
     @State private var quarterTurns = 0
+    @State private var saveNote: String?
     // Relative to the image size, so the focused area survives window resizing.
     @State private var pan = CGSize.zero
     @GestureState private var drag = CGSize.zero
@@ -152,6 +177,13 @@ private struct HistoryImagePreview: View {
                         quarterTurns = (quarterTurns + 1) % 4
                         pan = CGSize(width: -pan.height, height: pan.width)
                     }
+                    Button("저장", systemImage: "square.and.arrow.down") {
+                        HistoryImageExport.run(id, from: history) { saved in
+                            saveNote = saved ? "저장했습니다." : "저장하지 못했습니다."
+                        }
+                    }
+                    .help("이미지를 파일로 저장")
+                    if let saveNote { Text(saveNote).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
                 Button("닫기", action: close).keyboardShortcut(.cancelAction)

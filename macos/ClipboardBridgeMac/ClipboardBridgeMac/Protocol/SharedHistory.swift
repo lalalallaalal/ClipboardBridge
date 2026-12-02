@@ -32,6 +32,13 @@ nonisolated struct HistorySummary: Identifiable, Sendable {
     let bytes: Int
     let preview: String
     let thumbnail: Data?
+    /// Suggested name when the user saves an archived image as a file; uses this device's local share time.
+    static func exportFileName(for date: Date, timeZone: TimeZone = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        return "ClipboardBridge_\(formatter.string(from: date)).png"
+    }
 }
 
 /// Owned by one worker actor (or synchronously by a test). Never accessed on the BLE queue.

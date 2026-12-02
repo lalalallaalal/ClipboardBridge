@@ -75,6 +75,13 @@ private actor HistoryWorker {
         else { throw SecureProtocol.Failure.invalid }
         return image
     }
+    func exportImage(_ id: UUID, to url: URL) throws {
+        let record = try read(id)
+        guard record.kind == .image else { throw SecureProtocol.Failure.invalid }
+        // Plain write: the sandbox grants the file chosen in the save panel, not a sibling temporary file.
+        do { try record.payload.write(to: url) }
+        catch { try? FileManager.default.removeItem(at: url); throw error }
+    }
     func delete(_ id: UUID) throws { try storage().delete(id) }
     func clear() throws {
         // Also works when the key is unavailable. Only this dedicated local history folder is affected.
@@ -150,6 +157,18 @@ final class HistoryStore: ObservableObject {
     func previewImage(_ id: UUID) async throws -> CGImage {
         await tail?.value
         return try await worker.previewImage(id)
+    }
+    /// Explicit user export to a location chosen in the system save panel. The archived record is unchanged.
+    func exportImage(_ id: UUID, to url: URL) async -> Bool {
+        await tail?.value
+        do {
+            try await worker.exportImage(id, to: url)
+            status = "이미지를 파일로 저장했습니다."
+            return true
+        } catch {
+            status = "이미지를 저장하지 못했습니다. 기록이 만료됐거나 선택한 위치에 쓸 수 없습니다."
+            return false
+        }
     }
     func delete(_ id: UUID) {
         enqueue { [weak self] in

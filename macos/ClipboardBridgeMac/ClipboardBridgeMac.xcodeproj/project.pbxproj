@@ -244,7 +244,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_PREVIEWS = YES;
-				ENABLE_USER_SELECTED_FILES = readonly;
+				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "같은 공유기에 연결된 Galaxy와 클립보드 이미지·텍스트를 암호화해 빠르게 공유합니다. 유선랜과 Wi-Fi를 모두 지원합니다.";
@@ -278,7 +278,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_PREVIEWS = YES;
-				ENABLE_USER_SELECTED_FILES = readonly;
+				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "같은 공유기에 연결된 Galaxy와 클립보드 이미지·텍스트를 암호화해 빠르게 공유합니다. 유선랜과 Wi-Fi를 모두 지원합니다.";

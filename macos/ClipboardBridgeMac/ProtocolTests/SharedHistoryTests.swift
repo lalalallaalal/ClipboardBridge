@@ -84,4 +84,11 @@ final class SharedHistoryTests: XCTestCase {
         XCTAssertThrowsError(try store.append(HistoryRecord(direction: .toMac, kind: .text, payload: Data()), now: now))
         XCTAssertThrowsError(try store.append(HistoryRecord(direction: .toMac, kind: .image, payload: Data([1])), now: now))
     }
+    func testExportFileNameUsesLocalShareTimeAndPngExtension() throws {
+        // 2033-05-18 03:33:20 UTC
+        XCTAssertEqual(HistorySummary.exportFileName(for: now, timeZone: try XCTUnwrap(TimeZone(identifier: "UTC"))),
+                       "ClipboardBridge_20330518_033320.png")
+        XCTAssertEqual(HistorySummary.exportFileName(for: now, timeZone: try XCTUnwrap(TimeZone(identifier: "Asia/Seoul"))),
+                       "ClipboardBridge_20330518_123320.png")
+    }
 }

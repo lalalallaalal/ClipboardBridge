@@ -18,6 +18,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.lala.clipboardbridge.ble.BlePeripheralManager
 import com.lala.clipboardbridge.ble.PeripheralState
+import com.lala.clipboardbridge.history.SavedImages
 import com.lala.clipboardbridge.protocol.ClipboardImage
 import com.lala.clipboardbridge.protocol.ReceiverRecovery
 import com.lala.clipboardbridge.sharing.ShareReader
@@ -243,7 +244,7 @@ class ScreenshotForwarder(private val context: Context, private val ble: BlePeri
         val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME,
             MediaStore.Images.Media.MIME_TYPE, MediaStore.Images.Media.SIZE, MediaStore.Images.Media.DATE_ADDED,
             MediaStore.Images.Media.GENERATION_MODIFIED, MediaStore.Images.Media.GENERATION_ADDED,
-            MediaStore.Images.Media.IS_PENDING, MediaStore.Images.Media.IS_TRASHED)
+            MediaStore.Images.Media.IS_PENDING, MediaStore.Images.Media.IS_TRASHED, MediaStore.Images.Media.RELATIVE_PATH)
         val args = Bundle().apply {
             putString(ContentResolver.QUERY_ARG_SQL_SELECTION, MediaStore.Images.Media.GENERATION_ADDED + " > ? AND " +
                 MediaStore.Images.Media.IS_PENDING + " = 0 AND " + MediaStore.Images.Media.IS_TRASHED + " = 0")
@@ -260,6 +261,8 @@ class ScreenshotForwarder(private val context: Context, private val ble: BlePeri
             while (examined++ < 512 && cursor.moveToNext()) {
                 cancel.throwIfCanceled()
                 if (!baseline.accepts(version, cursor.getLong(6), cursor.getInt(7) != 0, cursor.getInt(8) != 0)) continue
+                // Images the user saved from history were already shared; sending them again would echo.
+                if (SavedImages.inAlbum(cursor.getString(9))) continue
                 val uri = ContentUris.withAppendedId(collection, cursor.getLong(0))
                 files.add(CaptureFile(uri.toString(), cursor.getString(1) ?: "", cursor.getString(2) ?: "",
                     cursor.getLong(3), cursor.getLong(4) * 1000, cursor.getLong(5), cursor.getLong(6)))
