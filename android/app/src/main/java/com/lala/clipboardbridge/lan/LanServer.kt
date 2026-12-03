@@ -202,7 +202,7 @@ class LanServer(private val context: Context,
         val target = endpoint ?: return
         if (connected || !running) return
         if (permit?.let { SystemClock.elapsedRealtime() < it.expires } == true) return
-        val offer = LanOffer(target.first, target.second, target.third, SecureProtocol.randomBytes(32), version = 2)
+        val offer = LanOffer(target.first, target.second, target.third, SecureProtocol.randomBytes(32), version = 3)
         permit = LanTicket(offer, SystemClock.elapsedRealtime() + 60000)
         offerChanged(offer)
     }

@@ -178,9 +178,9 @@ class SecureSession(secret: ByteArray, val role: Int, val challenge: ByteArray =
     }
     fun sendImage(image: ClipboardImage, now: Long): List<Event> {
         check(role == 1 && authenticated && !waitingForContent)
-        require(image.png.size <= ClipboardImage.MAX_BYTES && image.width <= ClipboardImage.MAX_DIMENSION && image.height <= ClipboardImage.MAX_DIMENSION)
+        require(image.bytes.size <= ClipboardImage.MAX_BYTES && image.width <= ClipboardImage.MAX_DIMENSION && image.height <= ClipboardImage.MAX_DIMENSION)
         val message = encrypted(SecureProtocol.IMAGE, image.body())
-        pending[message.id] = Pending(message, image.png.size, now)
+        pending[message.id] = Pending(message, image.bytes.size, now)
         return listOf(Event.Send(message))
     }
     val waitingForOffer get() = pending.values.any { it.message.kind == SecureProtocol.LAN_OFFER }

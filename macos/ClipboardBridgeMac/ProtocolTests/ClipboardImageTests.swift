@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 final class ClipboardImageTests: XCTestCase {
     private let fixture = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP4z8DwHwgbGMA0EAAAP9cIeY8TiooAAAAASUVORK5CYII=")!
     func testLANPNGFastPathKeepsPixelsWithoutReencoding() throws {
-        XCTAssertEqual(try ClipboardImage.prepare(fixture, highSpeed: true).png, fixture)
+        XCTAssertEqual(try ClipboardImage.prepare(fixture, highSpeed: true).data, fixture)
         XCTAssertThrowsError(try ClipboardImage.sanitizedPNG(Data(fixture.dropLast(8))))
     }
     func testPNGMetadataIsRemovedAndLANPixelBombIsRejected() throws {
@@ -22,7 +22,7 @@ final class ClipboardImageTests: XCTestCase {
         let large = fixture + Data(repeating: 0, count: ClipboardImage.maxBytes)
         XCTAssertThrowsError(try ClipboardImage(png: large))
         let image = try ClipboardImage(png: large, forLAN: true)
-        XCTAssertEqual(image.png.count, large.count)
+        XCTAssertEqual(image.data.count, large.count)
         XCTAssertThrowsError(try ClipboardImage(body: image.body))
     }
     func testCancelledConversionStopsBeforeDecoding() async {
@@ -39,7 +39,7 @@ final class ClipboardImageTests: XCTestCase {
     func testSmallTransparentImageIsNotUpscaledAndRemainsDecodable() throws {
         let result = try ClipboardImage.prepare(fixture)
         XCTAssertEqual(result.width, 2); XCTAssertEqual(result.height, 2)
-        let decoded = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(result.png as CFData, nil)!, 0, nil)!
+        let decoded = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(result.data as CFData, nil)!, 0, nil)!
         XCTAssertNotEqual(decoded.alphaInfo, .none)
         XCTAssertEqual(try ClipboardImage(body: result.body), result)
     }
@@ -52,7 +52,7 @@ final class ClipboardImageTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(output))
         let result = try ClipboardImage.prepare(bytes as Data)
         XCTAssertEqual(result.width, 1600); XCTAssertEqual(result.height, 900)
-        XCTAssertLessThanOrEqual(result.png.count, ClipboardImage.maxBytes)
+        XCTAssertLessThanOrEqual(result.data.count, ClipboardImage.maxBytes)
     }
     func testRejectsInvalidImageMetadataAndBounds() throws {
         let image = try ClipboardImage(png: fixture)

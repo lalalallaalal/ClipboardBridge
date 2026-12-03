@@ -213,11 +213,11 @@ open class ShareActivity : ComponentActivity() {
             try {
                 val prepared = ShareReader.image(contentResolver, source, cancel)
                 val options = BitmapFactory.Options().apply { inSampleSize = maxOf(1, maxOf(prepared.width, prepared.height) / 260) }
-                val thumbnail = BitmapFactory.decodeByteArray(prepared.png, 0, prepared.png.size, options)?.asImageBitmap()
+                val thumbnail = BitmapFactory.decodeByteArray(prepared.bytes, 0, prepared.bytes.size, options)?.asImageBitmap()
                 runOnUiThread {
                     if (attempt == epoch && !isDestroyed && !cancel.isCanceled) {
                         image = prepared; preview = thumbnail; loading = false
-                        message = "이미지 ${prepared.width}×${prepared.height} · ${prepared.png.size}바이트"
+                        message = "이미지 ${prepared.width}×${prepared.height} · ${prepared.bytes.size}바이트"
                         maybeSendAutomatically()
                     }
                 }

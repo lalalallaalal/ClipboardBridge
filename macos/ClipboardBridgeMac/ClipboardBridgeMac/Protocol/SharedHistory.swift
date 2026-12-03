@@ -16,12 +16,13 @@ nonisolated struct HistoryRecord: Codable, Sendable {
     }
     func validate() throws {
         if kind == .text { _ = try SecureProtocol.strictText(payload) }
-        else { _ = try ClipboardImage(png: payload, forLAN: true) }
+        else { _ = try ClipboardImage(encoded: payload) }
         guard (thumbnail?.count ?? 0) <= 65536 else { throw SecureProtocol.Failure.invalid }
     }
     var summary: HistorySummary {
         HistorySummary(id: id, date: date, direction: direction, kind: kind, bytes: payload.count,
-            preview: kind == .text ? String((String(data: payload, encoding: .utf8) ?? "").prefix(160)) : "이미지", thumbnail: thumbnail)
+            preview: kind == .text ? String((String(data: payload, encoding: .utf8) ?? "").prefix(160)) : "이미지", thumbnail: thumbnail,
+            imageFormat: kind == .image ? ClipboardImage.format(of: payload) : nil)
     }
 }
 nonisolated struct HistorySummary: Identifiable, Sendable {
@@ -32,12 +33,14 @@ nonisolated struct HistorySummary: Identifiable, Sendable {
     let bytes: Int
     let preview: String
     let thumbnail: Data?
+    /// PNG or JPEG for images, exactly as shared; nil for text.
+    let imageFormat: ClipboardImage.Format?
     /// Suggested name when the user saves an archived image as a file; uses this device's local share time.
-    static func exportFileName(for date: Date, timeZone: TimeZone = .current) -> String {
+    static func exportFileName(for date: Date, format: ClipboardImage.Format = .png, timeZone: TimeZone = .current) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = timeZone
         formatter.dateFormat = "yyyyMMdd_HHmmss"
-        return "ClipboardBridge_\(formatter.string(from: date)).png"
+        return "ClipboardBridge_\(formatter.string(from: date)).\(format.fileExtension)"
     }
 }
 

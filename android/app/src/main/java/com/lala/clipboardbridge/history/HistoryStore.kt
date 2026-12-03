@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import androidx.core.graphics.scale
+import com.lala.clipboardbridge.protocol.ClipboardImage
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -149,9 +150,10 @@ class HistoryStore(context: Context) {
     }
     private fun export(record: HistoryRecord) {
         check(record.kind == HistoryKind.IMAGE)
+        val format = ClipboardImage.formatOf(record.payload) // Saved exactly as shared: PNG or JPEG.
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, SavedImages.fileName(record.timestamp))
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.DISPLAY_NAME, SavedImages.fileName(record.timestamp, extension = format.extension))
+            put(MediaStore.Images.Media.MIME_TYPE, format.mime)
             put(MediaStore.Images.Media.RELATIVE_PATH, SavedImages.ALBUM)
             put(MediaStore.Images.Media.IS_PENDING, 1) // Hidden from the gallery and the watcher until complete.
         }

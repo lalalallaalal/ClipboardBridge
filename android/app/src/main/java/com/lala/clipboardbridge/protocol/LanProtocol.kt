@@ -1,15 +1,16 @@
 package com.lala.clipboardbridge.protocol
 
+/** Version 2 added phone→Mac sending. Version 3 means both sides also accept JPEG photos in image frames. */
 class LanOffer(val address: ByteArray, val port: Int, val certificateHash: ByteArray, val token: ByteArray, val version: Int = 1) {
     init {
-        require(version in 1..2)
+        require(version in 1..3)
         require(address.size == 4 && (address[0].toInt() and 255) in 1..223 && address[0] != 127.toByte())
         require(port in 1..65535 && certificateHash.size == 32 && token.size == 32)
     }
     fun body() = byteArrayOf(version.toByte()) + address + SecureProtocol.u16(port) + certificateHash + token
     companion object {
         fun decode(bytes: ByteArray): LanOffer {
-            require(bytes.size == 71 && bytes[0].toInt() in 1..2)
+            require(bytes.size == 71 && bytes[0].toInt() in 1..3)
             return LanOffer(bytes.copyOfRange(1, 5), SecureProtocol.read16(bytes, 5), bytes.copyOfRange(7, 39), bytes.copyOfRange(39, 71), bytes[0].toInt())
         }
     }

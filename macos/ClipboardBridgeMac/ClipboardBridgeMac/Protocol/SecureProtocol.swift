@@ -170,10 +170,10 @@ nonisolated final class SecureSession {
     }
     func sendImage(_ image: ClipboardImage, now: TimeInterval) throws -> [Event] {
         guard role == .mac, authenticated, !waitingForContent else { throw SecureProtocol.Failure.notReady }
-        guard image.png.count <= ClipboardImage.maxBytes, image.width <= ClipboardImage.maxDimension,
+        guard image.format == .png, image.data.count <= ClipboardImage.maxBytes, image.width <= ClipboardImage.maxDimension,
               image.height <= ClipboardImage.maxDimension else { throw SecureProtocol.Failure.invalid }
         let message = try encrypted(.image, bytes: image.body)
-        pending[message.id] = Pending(message, bytes: image.png.count, now: now)
+        pending[message.id] = Pending(message, bytes: image.data.count, now: now)
         return [.send(message)]
     }
     var waitingForOffer: Bool { pending.values.contains { $0.message.kind == .lanOffer } }

@@ -8,7 +8,12 @@ final class LanProtocolTests: XCTestCase {
         var duplex = legacy; duplex[0] = 2
         let offer = try LanOffer(body: duplex)
         XCTAssertTrue(offer.supportsPhoneSending); XCTAssertEqual(offer.body, duplex)
-        duplex[0] = 3; XCTAssertThrowsError(try LanOffer(body: duplex))
+        XCTAssertFalse(offer.supportsJPEG)
+        duplex[0] = 3
+        let photos = try LanOffer(body: duplex)
+        XCTAssertTrue(photos.supportsJPEG); XCTAssertTrue(photos.supportsPhoneSending); XCTAssertEqual(photos.body, duplex)
+        duplex[0] = 4; XCTAssertThrowsError(try LanOffer(body: duplex))
+        duplex[0] = 0; XCTAssertThrowsError(try LanOffer(body: duplex))
         let expected = Data([67,66,76,49,10,239,205,171,137,0,0,16,0])
         XCTAssertEqual(try LanProtocol.Header(kind: .phoneImage, id: 0x89ABCDEF, length: 1_048_576).bytes, expected)
         XCTAssertEqual(try LanProtocol.Header(bytes: expected).kind, .phoneImage)

@@ -72,4 +72,14 @@ class HistoryArchiveTest {
         assertThrows(IllegalArgumentException::class.java) { store.append(record().copy(payload=byteArrayOf())) }
         assertThrows(IllegalArgumentException::class.java) { store.append(image.copy(id=UUID.randomUUID(),payload=byteArrayOf(1))) }
     }
+    @Test fun jpegPhotoRestoresAndMetadataBearingJpegIsRejected() {
+        val jpeg=com.lala.clipboardbridge.protocol.JpegFixture.bytes
+        val dir=temporary.newFolder()
+        val photo=HistoryRecord(timestamp=now,direction=HistoryDirection.TO_MAC,kind=HistoryKind.IMAGE,payload=jpeg)
+        HistoryArchive(dir,key,{now}).append(photo)
+        val restored=HistoryArchive(dir,key,{now})
+        assertFalse(restored.damagedFiles);assertArrayEquals(jpeg,restored.read(photo.id).payload)
+        val exif=jpeg.copyOfRange(0,2)+byteArrayOf(-1,-31,0,8,69,120,105,102,0,0)+jpeg.copyOfRange(2,jpeg.size)
+        assertThrows(IllegalArgumentException::class.java) { restored.append(photo.copy(id=UUID.randomUUID(),payload=exif)) }
+    }
 }

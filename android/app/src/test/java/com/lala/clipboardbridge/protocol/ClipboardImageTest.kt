@@ -14,7 +14,7 @@ class ClipboardImageTest {
         val large = fixture + ByteArray(ClipboardImage.MAX_BYTES)
         assertThrows(IllegalArgumentException::class.java) { ClipboardImage(large) }
         val image = ClipboardImage(large, forLan = true)
-        assertEquals(large.size, image.png.size)
+        assertEquals(large.size, image.bytes.size)
         assertThrows(IllegalArgumentException::class.java) { ClipboardImage.fromBody(image.body()) }
     }
     @Test fun lanCacheAndPixelBoundsRejectOversizedInputs() {
@@ -28,7 +28,7 @@ class ClipboardImageTest {
     @Test fun rejectsInvalidMetadataAndSize() {
         val image = ClipboardImage(fixture)
         assertEquals(2, image.width); assertEquals(2, image.height)
-        assertArrayEquals(fixture, ClipboardImage.fromBody(image.body()).png)
+        assertArrayEquals(fixture, ClipboardImage.fromBody(image.body()).bytes)
         assertThrows(IllegalArgumentException::class.java) { ClipboardImage.fromBody(image.body().also { it[2] = 3 }) }
         assertThrows(IllegalArgumentException::class.java) { ClipboardImage.fromBody(image.body().also { it[1] = 2 }) }
         assertThrows(IllegalArgumentException::class.java) { ClipboardImage(fixture.also { it[16] = 127 }) }

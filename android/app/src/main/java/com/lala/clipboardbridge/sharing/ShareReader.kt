@@ -4,9 +4,11 @@ import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.os.CancellationSignal
 import androidx.core.graphics.scale
 import com.lala.clipboardbridge.protocol.ClipboardImage
+import com.lala.clipboardbridge.protocol.JpegStructure
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -24,7 +26,9 @@ object ShareReader {
         }
         cancel.throwIfCanceled()
         val passthrough = PngPassthrough.clean(bytes, cancel::throwIfCanceled)
+        var photo = false
         var bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(passthrough ?: bytes))) { decoder, info, _ ->
+            photo = SharePolicy.photo(info.mimeType)
             val (width, height) = SharePolicy.targetSize(info.size.width, info.size.height, info.mimeType)
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             decoder.setTargetSize(width, height)
@@ -37,24 +41,40 @@ object ShareReader {
                 require(bitmap.width == image.width && bitmap.height == image.height)
                 return image // Keep pixel/color/alpha data; no PNG compression pass.
             }
+            // Photos: JPEG is several times smaller and faster to write than PNG. Anything unexpected falls back to PNG.
+            if (photo && !bitmap.hasAlpha()) jpeg(bitmap)?.let { return it }
             while (true) {
                 cancel.throwIfCanceled()
-                val output = object : ByteArrayOutputStream() {
-                    override fun write(buffer: ByteArray, offset: Int, count: Int) {
-                        if (size().toLong() + count > ClipboardImage.LAN_MAX_BYTES) throw IOException("PNG too large")
-                        super.write(buffer, offset, count)
-                    }
-                    override fun write(value: Int) {
-                        if (size() >= ClipboardImage.LAN_MAX_BYTES) throw IOException("PNG too large")
-                        super.write(value)
-                    }
-                }
-                val valid = try { bitmap.compress(Bitmap.CompressFormat.PNG, 100, output) } catch (_: IOException) { false }
-                if (valid && output.size() <= ClipboardImage.LAN_MAX_BYTES) return ClipboardImage(output.toByteArray(), forLan = true)
+                val output = encode(bitmap, Bitmap.CompressFormat.PNG, 100)
+                if (output != null) return ClipboardImage(output, forLan = true)
                 require(maxOf(bitmap.width, bitmap.height) > 320)
                 val next = bitmap.scale(maxOf(1, (bitmap.width * 0.75).toInt()), maxOf(1, (bitmap.height * 0.75).toInt()), true)
                 bitmap.recycle(); bitmap = next
             }
         } finally { bitmap.recycle() }
+    }
+    private fun jpeg(bitmap: Bitmap): ClipboardImage? {
+        // An Ultra HDR gain map would be written as a second image. The shared copy is the standard-range picture.
+        if (Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap()) bitmap.gainmap = null
+        val encoded = encode(bitmap, Bitmap.CompressFormat.JPEG, SharePolicy.PHOTO_JPEG_QUALITY) ?: return null
+        val cleaned = JpegStructure.clean(encoded) ?: return null // Removes any encoder metadata; never forwards source EXIF.
+        return try {
+            ClipboardImage(cleaned.bytes, forLan = true).takeIf { it.width == bitmap.width && it.height == bitmap.height }
+        } catch (_: IllegalArgumentException) { null }
+    }
+    /** Null when the encoder fails or the result would exceed the LAN image limit. */
+    private fun encode(bitmap: Bitmap, format: Bitmap.CompressFormat, quality: Int): ByteArray? {
+        val output = object : ByteArrayOutputStream() {
+            override fun write(buffer: ByteArray, offset: Int, count: Int) {
+                if (size().toLong() + count > ClipboardImage.LAN_MAX_BYTES) throw IOException("Image too large")
+                super.write(buffer, offset, count)
+            }
+            override fun write(value: Int) {
+                if (size() >= ClipboardImage.LAN_MAX_BYTES) throw IOException("Image too large")
+                super.write(value)
+            }
+        }
+        val valid = try { bitmap.compress(format, quality, output) } catch (_: IOException) { false }
+        return if (valid && output.size() <= ClipboardImage.LAN_MAX_BYTES) output.toByteArray() else null
     }
 }

@@ -59,18 +59,18 @@ class SecureProtocolTest {
         assertArrayEquals(hex("02040107006f000000"), SecureProtocol.aad(SecureProtocol.IMAGE, 1, 7, image.body().size + 28))
         val link = connected(); link.frameLimit = 244
         link.events(0, link.mac.sendImage(image, 0)); link.drain()
-        assertArrayEquals(image.png, link.images[1].single().png)
+        assertArrayEquals(image.bytes, link.images[1].single().bytes)
         assertEquals(1, link.delivered[0]); assertFalse(link.mac.waitingForContent)
     }
     @Test fun maximumImageAllowsOppositeTextAndPrioritizesItsReceipt() {
         val link = connected(); link.frameLimit = 244
-        val maximum = ClipboardImage(image().png.copyOf(ClipboardImage.MAX_BYTES))
+        val maximum = ClipboardImage(image().bytes.copyOf(ClipboardImage.MAX_BYTES))
         link.events(0, link.mac.sendImage(maximum, link.clock))
         link.events(1, link.android.sendText("opposite text", link.clock))
         repeat(100) { if (link.delivered[1] == 0) link.step() }
         assertEquals(1, link.delivered[1]); assertTrue(link.mac.waitingForContent)
         link.drain()
-        assertArrayEquals(maximum.png, link.images[1].single().png); assertEquals(1, link.delivered[0])
+        assertArrayEquals(maximum.bytes, link.images[1].single().bytes); assertEquals(1, link.delivered[0])
     }
     @Test fun imagePacketSizesAndMaximumIndexAtSmallMtu() {
         val message = SecureProtocol.Outbound(SecureProtocol.IMAGE, 7, ByteArray(SecureProtocol.MAX_ENVELOPE) { 7 })

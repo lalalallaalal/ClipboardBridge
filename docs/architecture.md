@@ -1,5 +1,31 @@
 # ClipboardBridge architecture — encrypted clipboard sharing
 
+## JPEG photo transport — 2026-12-03
+
+Photos were slow because they were converted to PNG (5–7 MiB, about 2 s on the
+S23). They now travel as JPEG; screenshots, graphics and transparent images stay
+PNG. User-approved scope: photo → JPEG, capture → PNG, both apps updated together.
+
+- Negotiation: LAN OFFER version 03 means both sides accept JPEG in the existing
+  IMAGE/PHONE_IMAGE frames. Frame kinds, receipts, limits, TLS and tokens are
+  unchanged. An older Mac rejects 03; a new Mac with an older Android stays PNG-only.
+  BLE images stay PNG-only.
+- `ClipboardImage` is format-aware on both platforms. `JpegStructure` (Kotlin) /
+  `JPEGStructure` (Swift) is the shared structural rule: coding segments, plain
+  JFIF and ICC only. Senders strip EXIF/XMP/comments/extra images from encoder
+  output; receivers reject them and still fully decode pixels. See
+  [LAN protocol](lan-protocol.md#jpeg-사진-규칙).
+- Android: JPEG/HEIC/HEIF sources without alpha → JPEG quality 90 at the existing
+  2560px/6MP photo size; Ultra HDR gain maps are dropped. PNG passthrough unchanged.
+- Mac: clipboard image → JPEG only when every pixel is opaque and fewer than 40% of
+  sampled neighbouring pixels are identical (photo-like); same 2560px/6MP size.
+  A PNG is tested only when it is ≥1 MiB and ≥0.75 bytes/pixel, so ordinary
+  screenshots keep the untouched PNG fast path. The Mac also reads `public.jpeg`
+  from the pasteboard and writes received JPEG as `public.jpeg` + TIFF.
+- History keeps the received bytes; old PNG records remain readable. Copy, resend,
+  preview and thumbnails are decoder-agnostic. Save uses `.jpg`/`image/jpeg` for JPEG.
+- Any failure on the JPEG path falls back to the previous PNG path.
+
 ## History photo viewer and save — 2026-12-02
 
 Tapping a history photo opens the archived image locally; no peer connection is

@@ -76,7 +76,7 @@ final class SecureProtocolTests: XCTestCase {
     }
     func testMaximumImageAllowsOppositeTextAndPrioritizesItsReceipt() throws {
         let link = try connected(); link.frameLimit = 244
-        var png = try image().png; png.append(Data(repeating: 0, count: ClipboardImage.maxBytes - png.count))
+        var png = try image().data; png.append(Data(repeating: 0, count: ClipboardImage.maxBytes - png.count))
         let maximum = try ClipboardImage(png: png)
         try link.events(0, link.mac.sendImage(maximum, now: link.clock))
         try link.events(1, link.android.sendText("opposite text", now: link.clock))

@@ -3,6 +3,7 @@ import Combine
 import CoreBluetooth
 import AppKit
 import ImageIO
+import UniformTypeIdentifiers
 
 struct DiscoveredPhone: Identifiable {
     let id: UUID
@@ -79,7 +80,7 @@ final class BLECentralManager: NSObject, ObservableObject {
     private var ticker: Task<Void, Never>?
     private var generation = 0
     var canSelectDevice: Bool { phase == .scanning || phase == .choosing }
-    var receivedBytes: Int { receivedImage?.png.count ?? receivedText?.utf8.count ?? 0 }
+    var receivedBytes: Int { receivedImage?.data.count ?? receivedText?.utf8.count ?? 0 }
 
     private func setupLAN() {
         guard !lanWired else { return }; lanWired = true
@@ -153,7 +154,7 @@ final class BLECentralManager: NSObject, ObservableObject {
         if clipboardForwarder.changeCount != count {
             clipboardDetectedAt = now
             clipboardPreparation?.cancel(); clipboardPreparation = nil
-            if let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) {
+            if let data = Self.imageData(on: pasteboard) {
                 guard pasteboard.changeCount == count else { return }
                 clipboardForwarder.arm(changeCount: count)
                 prepareImage(data, count: count, automatic: true)
@@ -176,8 +177,9 @@ final class BLECentralManager: NSObject, ObservableObject {
         clipboardPreparation?.cancel()
         let connection = generation
         if automatic { autoForwardStatus = "이미지 크기 최적화 중" } else { delivery = "이미지 크기 최적화 중" }
+        let allowJPEG = lan.acceptsJPEG
         clipboardPreparation = Task { [weak self] in
-            let conversion = Task.detached(priority: .userInitiated) { try? ClipboardImage.prepare(data, highSpeed: true) }
+            let conversion = Task.detached(priority: .userInitiated) { try? ClipboardImage.prepare(data, highSpeed: true, allowJPEG: allowJPEG) }
             let image = await withTaskCancellationHandler(operation: { await conversion.value }, onCancel: { conversion.cancel() })
             guard let self, !Task.isCancelled, self.generation == connection, self.canShare,
                   NSPasteboard.general.changeCount == count, !automatic || self.autoForwardEnabled else { return }
@@ -370,7 +372,7 @@ final class BLECentralManager: NSObject, ObservableObject {
         guard canShare, !waiting else { return }
         clipboardDetectedAt = now
         let pasteboard = NSPasteboard.general, count = NSPasteboard.general.changeCount
-        if let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) {
+        if let data = Self.imageData(on: pasteboard) {
             guard pasteboard.changeCount == count else { return }
             clipboardForwarder.arm(changeCount: count)
             prepareImage(data, count: count, automatic: false)
@@ -382,7 +384,8 @@ final class BLECentralManager: NSObject, ObservableObject {
     }
     func sendImage(_ image: ClipboardImage) {
         guard lanReady else { delivery = "이미지는 LAN 고속 연결 후 보낼 수 있습니다. 같은 네트워크와 권한을 확인해 주세요."; return }
-        sendLAN(kind: .image, bytes: image.png)
+        guard image.format == .png || lan.acceptsJPEG else { delivery = "이 사진은 JPEG라 Galaxy 앱을 최신 버전으로 업데이트해야 보낼 수 있습니다."; return }
+        sendLAN(kind: .image, bytes: image.data)
     }
     private func sendLAN(kind: LanProtocol.Kind, bytes: Data) {
         guard !waiting else { return }
@@ -433,11 +436,22 @@ final class BLECentralManager: NSObject, ObservableObject {
         let board = NSPasteboard.general
         board.clearContents()
         let copied: Bool
-        if let image { copied = board.setData(image.png, forType: .png) }
+        if let image { copied = Self.writeImage(image.data, to: board) }
         else { copied = board.setString(text!, forType: .string) }
         clipboardPreparation?.cancel(); clipboardPreparation = nil
         clipboardForwarder.arm(changeCount: board.changeCount)
         return copied
+    }
+    private static let jpegType = NSPasteboard.PasteboardType(UTType.jpeg.identifier)
+    private static func imageData(on pasteboard: NSPasteboard) -> Data? {
+        pasteboard.data(forType: .png) ?? pasteboard.data(forType: jpegType) ?? pasteboard.data(forType: .tiff)
+    }
+    /// The pasteboard must already be cleared. A JPEG photo is offered as JPEG plus TIFF, which every Mac app can paste.
+    private static func writeImage(_ data: Data, to board: NSPasteboard) -> Bool {
+        guard ClipboardImage.format(of: data) == .jpeg else { return board.setData(data, forType: .png) }
+        guard let tiff = NSBitmapImageRep(data: data)?.tiffRepresentation else { return false }
+        board.declareTypes([jpegType, .tiff], owner: nil)
+        return board.setData(data, forType: jpegType) && board.setData(tiff, forType: .tiff)
     }
     func copyReceived() {
         guard canShare, hasReceivedItem else { return }
@@ -448,7 +462,7 @@ final class BLECentralManager: NSObject, ObservableObject {
         let image: ClipboardImage?, text: String?
         if kind == .phoneImage {
             let decode = Task.detached(priority: .userInitiated) {
-                let image = try ClipboardImage(png: bytes, forLAN: true)
+                let image = try ClipboardImage(encoded: bytes)
                 guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
                       let decoded = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
                       decoded.width == image.width, decoded.height == image.height else { throw SecureProtocol.Failure.invalid }
@@ -477,7 +491,7 @@ final class BLECentralManager: NSObject, ObservableObject {
             board.clearContents()
             let copied = record.kind == .text
                 ? board.setString(String(data: record.payload, encoding: .utf8) ?? "", forType: .string)
-                : board.setData(record.payload, forType: .png)
+                : Self.writeImage(record.payload, to: board)
             // Cancel stale conversion/pending work so copying history never echoes automatically.
             self.clipboardPreparation?.cancel(); self.clipboardPreparation = nil
             self.clipboardForwarder.arm(changeCount: board.changeCount)
@@ -489,7 +503,7 @@ final class BLECentralManager: NSObject, ObservableObject {
             guard let self, self.canShare, !self.waiting else { return }
             self.clipboardDetectedAt = self.now
             if record.kind == .text, let text = String(data: record.payload, encoding: .utf8) { self.sendText(text) }
-            else if let image = try? ClipboardImage(png: record.payload, forLAN: true) { self.sendImage(image) }
+            else if let image = try? ClipboardImage(encoded: record.payload) { self.sendImage(image) }
         }
     }
     private func process(_ events: [SecureSession.Event]) throws {

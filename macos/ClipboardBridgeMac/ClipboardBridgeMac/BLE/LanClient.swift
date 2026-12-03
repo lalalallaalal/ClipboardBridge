@@ -13,6 +13,8 @@ final class LanClient {
         let completion: (Result<Delivery, Error>) -> Void
     }
     private(set) var ready = false
+    /// The phone advertised JPEG support in the offer this connection was made from.
+    var acceptsJPEG: Bool { ready && offer?.supportsJPEG == true }
     private(set) var sending = false
     private(set) var status = "LAN 연결 대기"
     private(set) var progress: Double = 0

@@ -9,6 +9,7 @@ class SavedImagesTest {
         val shared = 2_000_000_000_000L // 2033-05-18 03:33:20 UTC
         assertEquals("ClipboardBridge_20330518_033320.png", SavedImages.fileName(shared, ZoneId.of("UTC")))
         assertEquals("ClipboardBridge_20330518_123320.png", SavedImages.fileName(shared, ZoneId.of("Asia/Seoul")))
+        assertEquals("ClipboardBridge_20330518_033320.jpg", SavedImages.fileName(shared, ZoneId.of("UTC"), "jpg"))
     }
     @Test fun savedAlbumIsRecognizedAsStoredByTheMediaLibrary() {
         assertTrue(SavedImages.inAlbum("Pictures/ClipboardBridge/"))

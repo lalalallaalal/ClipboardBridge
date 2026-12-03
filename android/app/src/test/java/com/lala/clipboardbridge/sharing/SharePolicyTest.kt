@@ -36,4 +36,8 @@ class SharePolicyTest {
         }
         assertEquals(4000 to 3000, SharePolicy.targetSize(4000, 3000, "image/png"))
     }
+    @Test fun onlyCameraStyleSourcesAreSentAsJpeg() {
+        for (mime in listOf("image/jpeg", "image/heic", "image/heif")) assertTrue(SharePolicy.photo(mime))
+        for (mime in listOf("image/png", "image/webp", "image/gif", "image/bmp", null)) assertFalse(SharePolicy.photo(mime))
+    }
 }

@@ -90,5 +90,19 @@ final class SharedHistoryTests: XCTestCase {
                        "ClipboardBridge_20330518_033320.png")
         XCTAssertEqual(HistorySummary.exportFileName(for: now, timeZone: try XCTUnwrap(TimeZone(identifier: "Asia/Seoul"))),
                        "ClipboardBridge_20330518_123320.png")
+        XCTAssertEqual(HistorySummary.exportFileName(for: now, format: .jpeg, timeZone: try XCTUnwrap(TimeZone(identifier: "UTC"))),
+                       "ClipboardBridge_20330518_033320.jpg")
+    }
+    func testJPEGPhotoPersistsWithItsFormatAndMetadataBearingJPEGIsRejected() throws {
+        let jpeg = JPEGFixture.data, dir = try folder()
+        let photo = HistoryRecord(date: now, direction: .toMac, kind: .image, payload: jpeg)
+        try HistoryArchive(directory: dir, key: key, now: now).append(photo, now: now)
+        let restored = try HistoryArchive(directory: dir, key: key, now: now)
+        XCTAssertFalse(restored.damagedFiles)
+        XCTAssertEqual(try restored.read(photo.id).payload, jpeg)
+        XCTAssertEqual(try restored.list(now: now).first?.imageFormat, .jpeg)
+        XCTAssertNil(record().summary.imageFormat)
+        let exif = Data(jpeg.prefix(2)) + Data([0xFF, 0xE1, 0, 8, 69, 120, 105, 102, 0, 0]) + Data(jpeg.dropFirst(2))
+        XCTAssertThrowsError(try restored.append(HistoryRecord(direction: .toMac, kind: .image, payload: exif), now: now))
     }
 }

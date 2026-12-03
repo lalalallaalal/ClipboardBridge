@@ -11,6 +11,7 @@ import android.os.SystemClock
 import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.lala.clipboardbridge.protocol.ClipboardImage
 import com.lala.clipboardbridge.sharing.ShareReader
 import java.io.File
 import org.junit.Assert.*
@@ -77,8 +78,10 @@ class ImagePreparationTest {
                 val prepared = ShareReader.image(context.contentResolver, uri, CancellationSignal())
                 val elapsed = (SystemClock.elapsedRealtimeNanos() - start) / 1_000_000
                 if (iteration > 0) times.add(elapsed)
-                bytes = prepared.png.size; width = prepared.width; height = prepared.height
-                val decoded = requireNotNull(BitmapFactory.decodeByteArray(prepared.png, 0, prepared.png.size))
+                bytes = prepared.bytes.size; width = prepared.width; height = prepared.height
+                // Screenshots stay lossless PNG; camera-style sources travel as metadata-free JPEG.
+                assertEquals(if (exact) ClipboardImage.Format.PNG else ClipboardImage.Format.JPEG, prepared.format)
+                val decoded = requireNotNull(BitmapFactory.decodeByteArray(prepared.bytes, 0, prepared.bytes.size))
                 try {
                     assertEquals(width, decoded.width); assertEquals(height, decoded.height)
                     if (exact) assertTrue("Screenshot pixels or alpha changed", bitmap.sameAs(decoded))

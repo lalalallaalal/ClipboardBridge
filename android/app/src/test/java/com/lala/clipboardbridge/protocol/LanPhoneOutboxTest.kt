@@ -46,7 +46,9 @@ class LanPhoneOutboxTest {
         assertEquals(LanProtocol.PHONE_IMAGE,LanProtocol.header(expected).kind)
         val offer=LanOffer(byteArrayOf(10,0,0,2),4242,ByteArray(32),ByteArray(32),version=2)
         assertEquals(2,LanOffer.decode(offer.body()).version)
-        assertThrows(IllegalArgumentException::class.java) { LanOffer.decode(offer.body().also { it[0]=3 }) }
+        assertEquals(3,LanOffer.decode(offer.body().also { it[0]=3 }).version) // JPEG-capable peers.
+        assertThrows(IllegalArgumentException::class.java) { LanOffer.decode(offer.body().also { it[0]=4 }) }
+        assertThrows(IllegalArgumentException::class.java) { LanOffer.decode(offer.body().also { it[0]=0 }) }
         assertThrows(IllegalArgumentException::class.java) { LanProtocol.Header(LanProtocol.PHONE_TEXT,0,1) }
         assertThrows(IllegalArgumentException::class.java) { LanProtocol.Header(LanProtocol.PHONE_IMAGE,1,LanProtocol.MAX_IMAGE+1) }
         assertThrows(IllegalArgumentException::class.java) { LanProtocol.Header(LanProtocol.PHONE_RECEIPT,1,32) }

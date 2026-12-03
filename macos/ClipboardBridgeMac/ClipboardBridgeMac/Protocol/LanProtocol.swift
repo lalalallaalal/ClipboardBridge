@@ -3,6 +3,8 @@ import Foundation
 nonisolated struct LanOffer: Equatable {
     let version: UInt8
     var supportsPhoneSending: Bool { version >= 2 }
+    /// Version 3: both sides accept JPEG photos in image frames.
+    var supportsJPEG: Bool { version >= 3 }
     let address: Data
     let port: Int
     let certificateHash: Data
@@ -10,7 +12,7 @@ nonisolated struct LanOffer: Equatable {
     var host: String { address.map { String($0) }.joined(separator: ".") }
     var body: Data { Data([version]) + address + SecureProtocol.u16(port) + certificateHash + token }
     init(body: Data) throws {
-        guard body.count == 71, (1...2).contains(body[0]) else { throw SecureProtocol.Failure.invalid }
+        guard body.count == 71, (1...3).contains(body[0]) else { throw SecureProtocol.Failure.invalid }
         version = body[0]
         address = body.subdata(in: 1..<5); port = SecureProtocol.read16(body, 5)
         certificateHash = body.subdata(in: 7..<39); token = body.subdata(in: 39..<71)

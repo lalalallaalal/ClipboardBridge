@@ -308,7 +308,7 @@ class BlePeripheralManager(private val context: Context) {
     }
     fun sendPhoneImage(image: ClipboardImage) {
         if (!state.lanConnected) { state = state.copy(delivery = "이미지는 고속 연결 후 보낼 수 있습니다."); return }
-        sendPhoneItem(LanProtocol.PHONE_IMAGE, image.png)
+        sendPhoneItem(LanProtocol.PHONE_IMAGE, image.bytes)
     }
     private fun sendPhoneItem(kind: Int, bytes: ByteArray) {
         if (state.waiting) return
@@ -337,9 +337,9 @@ class BlePeripheralManager(private val context: Context) {
                 val item = if (record.kind == HistoryKind.TEXT) IncomingClipboard.Item.Text(SecureProtocol.strictText(record.payload))
                 else {
                     val image = ClipboardImage(record.payload, forLan = true)
-                    val file = imageFiles.store(image.png)
+                    val file = imageFiles.store(image.bytes, image.format.extension)
                     val uri = FileProvider.getUriForFile(context, "${context.packageName}.clipboard-images", file)
-                    IncomingClipboard.Item.Image(uri.toString(), image.width, image.height, image.png.size)
+                    IncomingClipboard.Item.Image(uri.toString(), image.width, image.height, image.bytes.size)
                 }
                 writeClipboard(item, automatic = false)
             } catch (_: Exception) { state = state.copy(copyStatus = "기록을 복사하지 못했습니다.") }
@@ -398,19 +398,19 @@ class BlePeripheralManager(private val context: Context) {
         }
     }
     private fun acceptImage(image: ClipboardImage, viaLan: Boolean): Int {
-        val bitmap = BitmapFactory.decodeByteArray(image.png, 0, image.png.size,
+        val bitmap = BitmapFactory.decodeByteArray(image.bytes, 0, image.bytes.size,
             BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888 })
             ?: throw IllegalArgumentException("Invalid image")
         try { require(bitmap.width == image.width && bitmap.height == image.height) }
         finally { bitmap.recycle() }
-        val file = imageFiles.store(image.png)
+        val file = imageFiles.store(image.bytes, image.format.extension)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.clipboard-images", file)
         incomingViaLan = viaLan
-        incomingClipboard.receive(IncomingClipboard.Item.Image(uri.toString(), image.width, image.height, image.png.size), state.automaticCopy)
-        state = state.copy(received = state.received + 1, receivedBytes = image.png.size,
+        incomingClipboard.receive(IncomingClipboard.Item.Image(uri.toString(), image.width, image.height, image.bytes.size), state.automaticCopy)
+        state = state.copy(received = state.received + 1, receivedBytes = image.bytes.size,
             receivedKind = "이미지 ${image.width}×${image.height}")
         val result = applyAutomaticCopy()
-        history.record(HistoryDirection.TO_PHONE, HistoryKind.IMAGE, image.png)
+        history.record(HistoryDirection.TO_PHONE, HistoryKind.IMAGE, image.bytes)
         return result
     }
 

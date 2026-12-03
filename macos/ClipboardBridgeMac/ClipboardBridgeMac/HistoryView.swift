@@ -99,10 +99,11 @@ enum HistoryImageExport {
     static func run(_ id: UUID, from history: HistoryStore, done: @escaping (Bool) -> Void = { _ in }) {
         let panel = NSSavePanel()
         panel.title = "이미지 저장"
-        panel.allowedContentTypes = [.png]
+        let entry = history.entries.first(where: { $0.id == id })
+        let format = entry?.imageFormat ?? .png // Saved exactly as shared.
+        panel.allowedContentTypes = [format == .jpeg ? .jpeg : .png]
         panel.canCreateDirectories = true
-        let shared = history.entries.first(where: { $0.id == id })?.date ?? Date()
-        panel.nameFieldStringValue = HistorySummary.exportFileName(for: shared)
+        panel.nameFieldStringValue = HistorySummary.exportFileName(for: entry?.date ?? Date(), format: format)
         func finish(_ response: NSApplication.ModalResponse) {
             guard response == .OK, let url = panel.url else { return }
             Task { done(await history.exportImage(id, to: url)) }
