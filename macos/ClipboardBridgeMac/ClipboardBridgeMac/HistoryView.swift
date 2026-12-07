@@ -48,7 +48,7 @@ struct HistoryView: View {
                                             Text(row.kind == .image ? "이미지 · \(row.bytes)바이트" : "텍스트 · \(row.bytes)바이트")
                                         }.font(.caption).foregroundStyle(.secondary)
                                         if row.kind == .image {
-                                            if let data = row.thumbnail, let image = NSImage(data: data) {
+                                            if let data = row.thumbnail, let image = HistoryThumbnails.image(for: row.id, data: data) {
                                                 Button { imageWindow.show(row.id, from: history) } label: {
                                                     Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 192, maxHeight: 140)
                                                 }
@@ -90,6 +90,22 @@ struct HistoryView: View {
         if Calendar.current.isDateInToday(day) { return "오늘" }
         if Calendar.current.isDateInYesterday(day) { return "어제" }
         return day.formatted(date: .abbreviated, time: .omitted)
+    }
+}
+
+/// Decoded thumbnails by record. The list is redrawn whenever sharing state changes; a record's thumbnail never does.
+@MainActor
+enum HistoryThumbnails {
+    private static let cache: NSCache<NSUUID, NSImage> = {
+        let cache = NSCache<NSUUID, NSImage>()
+        cache.countLimit = 128 // History keeps at most 100 records.
+        return cache
+    }()
+    static func image(for id: UUID, data: Data) -> NSImage? {
+        if let cached = cache.object(forKey: id as NSUUID) { return cached }
+        guard let image = NSImage(data: data) else { return nil }
+        cache.setObject(image, forKey: id as NSUUID)
+        return image
     }
 }
 

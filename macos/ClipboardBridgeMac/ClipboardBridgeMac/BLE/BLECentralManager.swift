@@ -537,7 +537,9 @@ final class BLECentralManager: NSObject, ObservableObject {
                 if autoForwardEnabled { autoForwardStatus = "전달 확인됨 — 다음 복사를 기다립니다." }
             }
         }
-        waiting = session?.waitingForContent == true || lan.sending || benchmarking
+        // Runs on every tick. Publishing an unchanged value would still redraw every observing view.
+        let busy = session?.waitingForContent == true || lan.sending || benchmarking
+        if waiting != busy { waiting = busy }
         try pump()
     }
     private func pump() throws {
