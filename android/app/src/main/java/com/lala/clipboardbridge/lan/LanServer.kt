@@ -7,9 +7,12 @@ import android.net.*
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.system.Os
+import android.system.OsConstants
 import com.lala.clipboardbridge.protocol.*
 import java.io.DataInputStream
 import java.io.IOException
@@ -49,6 +52,25 @@ class LanServer(private val context: Context,
     private var reverseSocket: SSLSocket? = null // Main only, identity isolates late callbacks.
     private var phoneTimeout: Runnable? = null
     private var phoneCompletion: ((Result<LanPhoneOutbox.Delivery>) -> Unit)? = null
+    /**
+     * Ends a link from the main thread. Closing a TLS socket writes a close alert, which is network I/O and
+     * must not run there; the listener is closed on the same short-lived thread to keep the order.
+     */
+    private fun release(client: SSLSocket?, host: SSLServerSocket? = null) {
+        if (client == null && host == null) return
+        Thread({ abort(client); try { host?.close() } catch (_: IOException) { } }, "ClipboardBridge-LAN-close")
+            .apply { isDaemon = true }.start()
+    }
+    /**
+     * Never on the main thread. Shutting the descriptor down first releases a reader or writer that is
+     * blocked on a peer that stopped responding, so the close below cannot wait behind it.
+     */
+    private fun abort(client: SSLSocket?) {
+        client ?: return
+        try { ParcelFileDescriptor.fromSocket(client)?.use { Os.shutdown(it.fileDescriptor, OsConstants.SHUT_RDWR) } }
+        catch (_: Exception) { /* Already closed: the plain close below still applies. */ }
+        try { client.close() } catch (_: IOException) { }
+    }
     private fun failPhone() {
         phoneTimeout?.let(main::removeCallbacks); phoneTimeout = null
         val callback = phoneCompletion; phoneCompletion = null; phoneOutbox = LanPhoneOutbox()
@@ -65,12 +87,12 @@ class LanServer(private val context: Context,
                 check(attempt == epoch && socket === client)
                 write(client, request.kind, request.id, request.bytes)
             } catch (_: Exception) {
-                main.post { if (reverseSocket === client && phoneCompletion != null) { failPhone(); try { client.close() } catch (_: IOException) { } } }
+                main.post { if (reverseSocket === client && phoneCompletion != null) { failPhone(); release(client) } }
             }
         }
         val deadline = Runnable {
             if (reverseSocket === client && phoneOutbox.expired(SystemClock.elapsedRealtime())) {
-                failPhone(); try { client.close() } catch (_: IOException) { }
+                failPhone(); release(client)
             }
         }
         phoneTimeout = deadline; main.postDelayed(deadline, 30000)
@@ -121,8 +143,7 @@ class LanServer(private val context: Context,
     private fun closeTransport() {
         failPhone(); reverseSocket = null
         epoch++; activeEpoch = -1; permit = null; endpoint = null; bound = null
-        try { socket?.close() } catch (_: IOException) { }
-        try { listener?.close() } catch (_: IOException) { }
+        release(socket, listener)
         socket = null; listener = null
         offerChanged(null)
     }
@@ -173,7 +194,7 @@ class LanServer(private val context: Context,
                         main.post { if (attempt == epoch) diagnostic(summary) }
                     }
                     finally {
-                        try { client.close() } catch (_: IOException) { }
+                        abort(client)
                         if (socket === client) socket = null
                         val wasAuthenticated = activeEpoch == attempt
                         if (wasAuthenticated) activeEpoch = -1
@@ -237,7 +258,7 @@ class LanServer(private val context: Context,
                             phoneTimeout?.let(main::removeCallbacks); phoneTimeout = null
                             val callback = checkNotNull(phoneCompletion); phoneCompletion = null
                             callback(Result.success(delivered))
-                        } catch (_: Exception) { failPhone(); try { client.close() } catch (_: IOException) { } }
+                        } catch (_: Exception) { failPhone(); release(client) }
                     }
                 }
                 continue
