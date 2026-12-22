@@ -1,11 +1,10 @@
 # ClipboardBridge BLE protocol v2
 
-Current app protocol: v2 encrypted text plus the approved Mac → Android image extension (2026-11-02). Optional automatic Mac → Android sharing
-uses authenticated TEXT/IMAGE and RECEIPT messages; see
-[automatic sharing](automatic-mac-to-android.md). Upgrade both apps together; no fallback
+Current app protocol: v2 encrypted text plus the Mac → Android image extension (2026-11-02). Optional automatic Mac → Android sharing
+uses authenticated TEXT/IMAGE and RECEIPT messages. Upgrade both apps together; no fallback
 to plaintext or v1. All integers below are unsigned little endian.
 
-Current image sending uses the approved persistent LAN/TLS path, bootstrapped
+Current image sending uses the persistent LAN/TLS path, bootstrapped
 through encrypted BLE LAN_OFFER below. The GATT image framing remains compatible
 and tested, but the UI does not silently fall back to slow BLE image transfers.
 See [LAN protocol](lan-protocol.md).
@@ -41,7 +40,7 @@ use the legacy overload with a serialized queue.
 One complete frame per GATT write/notification. Existing START/PART/FINISH frames
 remain at most 20 bytes. The image-only IMAGE_PART frame can be up to 244 bytes,
 bounded by both CoreBluetooth write-value limits (with and without response).
-Image PARTs use the approved bounded command window described below. The
+Image PARTs use the bounded command window described below. The
 conservative size bound avoids long/prepared writes. At a 20-byte limit image chunks contain 12 bytes; at 244 they
 contain 236. No explicit MTU request or notification-size change is introduced.
 
@@ -68,7 +67,6 @@ The ready-to-send delegate resumes it; a buffer stall of 10s fails the session.
 A missing WRITE_NO_RESPONSE property falls back to response-only writes. Control
 frames may interleave and their response completion also flushes the window.
 An ATT checkpoint is not content delivery: only the encrypted final RECEIPT is.
-See [throughput design](image-throughput-plan.md).
 
 Reject unknown versions/types/kinds, zero IDs, bad lengths, repeated in-progress
 START, missing/reordered/overflowing PART or incomplete FINISH. No text event
@@ -123,12 +121,12 @@ Offers use ordinary PART frames and the same AES-GCM/AAD, ID, hash, timeout and
 deduplication rules. Only the offer's envelope limit is raised (71+28=99 bytes,
 bounded at 128). The token expires after 60 seconds and is consumed once by TLS;
 the exact pinned certificate must also match. No endpoint/token logging is allowed.
-Version 02 advertises the approved phone→Mac LAN extension. Both installed apps
+Version 02 advertises the phone→Mac LAN extension. Both installed apps
 must be updated for it; a new Mac also accepts version 01 without phone LAN sends.
-The BLE text and image directions do not change. See [duplex sharing](android-to-mac-sharing.md).
+The BLE text and image directions do not change.
 Image dimensions must be 1…1600 and
 match the PNG IHDR. Android fully decodes and stores the PNG before enqueuing the
-receipt; invalid images never change the clipboard. See [image design](image-sharing-plan.md). Roles, IDs, lengths and kinds are bound to
+receipt; invalid images never change the clipboard. Roles, IDs, lengths and kinds are bound to
 the ciphertext. Wrong keys/metadata, invalid AEAD or UTF-8 cause session failure;
 never expose a partial/plaintext error payload. No plaintext preview or logs.
 
@@ -200,7 +198,7 @@ Android challenge=20…2F, nonce=30…3B, AUTH plaintext=01, Mac ID=2.
 HKDF fixture was independently calculated with HMAC-SHA256; AEAD output matches
 Java JCA and CryptoKit. Random nonce/challenge generation is used in app sessions.
 
-## Historical v1 — commit 408d4a4 only
+## Historical v1
 
 The codecs/tests below preserve the fixed-Hello milestone. Current BLE managers
 reject these frames with an update-needed error. They must never carry clipboard

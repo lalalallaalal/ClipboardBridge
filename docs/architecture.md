@@ -27,7 +27,7 @@ apps add it after the text. An explicit send is not blocked.
 
 Photos were slow because they were converted to PNG (5–7 MiB, about 2 s on the
 S23). They now travel as JPEG; screenshots, graphics and transparent images stay
-PNG. User-approved scope: photo → JPEG, capture → PNG, both apps updated together.
+PNG. Both apps must be updated together.
 
 - Negotiation: LAN OFFER version 03 means both sides accept JPEG in the existing
   IMAGE/PHONE_IMAGE frames. Frame kinds, receipts, limits, TLS and tokens are
@@ -69,20 +69,18 @@ The encrypted record, BLE/LAN wire formats and history storage are untouched.
 
 ## Android image preparation speed — 2026-11-04
 
-The latest user preference favors fast everyday sharing with readable screenshot
-text and useful photo detail. Android keeps compliant PNG pixel/color/alpha chunks
+Preparation favors fast everyday sharing with readable screenshot text and useful
+photo detail. Android keeps compliant PNG pixel/color/alpha chunks
 after bounded chunk/CRC checks and full pixel decoding, avoiding re-encoding.
 EXIF orientation, animation and unknown chunks use the normalizer instead. JPEG/
 HEIF photos decode directly within 2560px/6MP; PNG screenshots retain their previous
 limits. Existing TLS/PNG framing, receipts and encrypted history remain compatible.
-See [policy, S23 measurements and remaining quality checks](image-preparation-speed.md).
 
 ## New Android images — 2026-11-03
 
 The receiver service owns an opt-in file observer in screenshot-folder mode or a
-MediaStore observer in full-image mode. The user first approved screenshot-only
-folder access and verified real capture→Mac paste, then requested camera/download
-images too. Full mode requires explicit READ_MEDIA_IMAGES permission; partial
+MediaStore observer in full-image mode, which also covers camera and downloaded
+images. Full mode requires explicit READ_MEDIA_IMAGES permission; partial
 selected-photo access does not enable future full-image observation.
 
 Folder mode takes a metadata baseline and never opens old file contents. Full mode
@@ -91,8 +89,7 @@ rows, excluding pending/trash. Database reset/version changes fail closed. Both
 share bounded stabilization/dedup/latest-first preparation and existing TLS image/
 receipt/history paths. No ClipboardManager polling, new network role or video/all-file
 permission is added. Whole mode can read new images while soft-locked after first
-unlock; folder mode re-baselines on unlock. See [folder mode](android-screenshot-auto-send.md)
-and [new-image mode](android-new-images-auto-send.md).
+unlock; folder mode re-baselines on unlock.
 
 ## Simplified light interface — 2026-11-03
 
@@ -102,7 +99,6 @@ pairing and diagnostics move to Settings. Background lifetime and wire formats a
 unchanged. Mac validates the existing 32-character ASCII hex format with explicit
 show/hide, invalid-position/count feedback and distinct Keychain save errors.
 Visibility resets on window/app focus loss and navigation; codes are never logged.
-See [UI scope, validation and remaining checks](ui-refresh.md).
 
 ## Optional persistent Android receiver — 2026-11-03
 
@@ -116,9 +112,8 @@ payload is persisted for replay, and this adds no new BLE/LAN protocol messages.
 The existing LOW notification channel uses a silent, fixed, local-only notification
 with a Stop action, avoiding updates on every connection change. System settings
 control minimization/icons and existing user channel choices remain intact.
-Sticky recovery is best effort. S23 package-update, actual reboot/first unlock and
-post-reboot SIGKILL recovery passed; the earlier development session's failed kills
-remain documented without claiming a confirmed cause. See [scope and validation](android-always-on.md).
+Sticky recovery is best effort. On an S23, recovery after a package update, a reboot
+with first unlock and a killed process passed; some earlier kills did not recover.
 
 ## Quick send and recovery — 2026-11-03
 
@@ -134,7 +129,7 @@ service never reads clipboard contents. The focused, unlocked Activity reads one
 text/image item for this explicit user action, using existing bounds and URI
 validation. Returning to the Activity does not reread or resend; explicit reread
 starts a new selection. No new permission, background clipboard monitor or wire
-format is introduced. See [quick-send plan and results](quick-send-plan.md).
+format is introduced.
 
 A previously ready Mac TLS client entering Network.framework waiting immediately
 invalidates its sendable state and awaits a fresh BLE-authenticated offer. Healthy
@@ -157,7 +152,6 @@ returns exact ID/hash/copy status. Remote copies cancel pending automatic work
 and re-arm observation so they do not echo. Both histories record the new direction.
 History image resend is now available on Galaxy over LAN. The old focused BLE
 text fallback remains, with its existing app-receipt/manual-copy semantics.
-See [reverse-sharing design and results](android-to-mac-sharing.md).
 
 ## Shared history — 2026-11-02
 
@@ -165,7 +159,7 @@ Both apps now retain actual shared text/images in encrypted local history,
 newest-first by local date/time. Sender entries are added only on authenticated
 delivery; receiver entries follow validation/acceptance. Connection failure,
 pending local copies and control/probe messages do not create entries. Existing
-protocol deduplication prevents retry duplicates. See [history v1](shared-history-v1.md).
+protocol deduplication prevents retry duplicates.
 
 Retention is 7 days / 100 entries / 128 MiB of encrypted files. Users can disable
 future retention, copy offline, resend through supported current transports and
@@ -184,11 +178,11 @@ now sends text/images over the duplex LAN extension, retaining focused BLE text 
 
 ## Current high-speed path — 2026-11-02
 
-The approved implementation now uses authenticated BLE to bootstrap a persistent
+The implementation uses authenticated BLE to bootstrap a persistent
 TLS 1.3 connection on the same LAN. Android's existing foreground receiver owns
 the TLS server; Mac's Network.framework client follows the OS route, including
 Ethernet. No Wi-Fi credentials, hotspot setup or Internet relay are involved.
-See [LAN protocol](lan-protocol.md) and [LAN validation](lan-testing.md).
+See [LAN protocol](lan-protocol.md).
 
 After mutual BLE authentication, Android sends an encrypted LAN_OFFER containing
 the IPv4 endpoint, exact certificate SHA-256 pin and a single-use 60-second token.
@@ -222,13 +216,11 @@ Permission denial leaves BLE text available and explains why images cannot send.
 The current milestone supports manual sharing in both directions and opt-in
 automatic Mac → Android text/image sharing, with application pairing and authenticated
 encryption. Android reception continues in a user-started foreground service.
-The committed fixed-Hello baseline is
-`408d4a4`; its v1 codecs/tests remain as regression coverage. Both installed apps
+The codecs/tests of the first fixed-Hello version (v1) remain as regression coverage. Both installed apps
 must be updated to v2 together. The app keeps bounded encrypted shared history and supports
 one trusted peer. Android → Mac
 uses an explicit send action. Mac supports login launch, a menu-bar lifetime
-and opt-in automatic peer selection/reconnection. See
-[connection recovery](reliable-background-connection.md). See [automatic sharing design](automatic-mac-to-android.md).
+and opt-in automatic peer selection/reconnection.
 
 | Platform | Role | Ownership |
 | --- | --- | --- |
@@ -242,7 +234,9 @@ Pure Swift/Kotlin protocol state machines are independent of the radio and UI.
 
 ## Pairing and connection
 
-1. S23 explicitly generates a random 128-bit app-pairing secret. It is hidden by
+This is the manual-code fallback. QR pairing is described at the top.
+
+1. The phone explicitly generates a random 128-bit app-pairing secret. It is hidden by
    default; **코드 보기** reveals eight groups of four hexadecimal characters while
    disconnected. Android protects that screen with FLAG_SECURE and hides it on
    backgrounding. No code is copied to the OS clipboard automatically.
@@ -252,7 +246,7 @@ Pure Swift/Kotlin protocol state machines are independent of the radio and UI.
    first unlock. Android stores an AES-GCM-wrapped 16-byte secret in an AtomicFile
    under noBackupFilesDir; the AES-256 wrapping key stays in Android Keystore.
    Credentials are loaded on app UI/start actions, not by a protocol unit test.
-4. From the visible S23 Activity, start the connectedDevice foreground receiver:
+4. From the visible Android Activity, start the connectedDevice foreground receiver:
    check Nearby devices permissions, Bluetooth and advertising support; open server, await service registration, then advertise
    the service UUID without a device name. Mac scans on user action and connects
    to the chosen candidate, discovers RX/TX and subscribes to TX.
@@ -282,7 +276,7 @@ normalizes image data to PNG without source metadata, downsamples to at most
 8192px on the long edge / 16MP and reduces further if needed to fit 8 MiB on LAN
 (legacy BLE image normalization is 1600px / 512 KiB). Conversion
 runs off the main thread; stale results are ignored after new copies, opt-out or
-disconnect. Clipboard file URLs are never followed. See [image design](image-sharing-plan.md).
+disconnect. Clipboard file URLs are never followed.
 Android → Mac supports sharesheet text/image and history resend over LAN;
 focused clipboard reads and BLE fallback remain text-only.
 
@@ -371,8 +365,6 @@ Mac reads and Android writes require the respective explicit local opt-ins.
   from the installed ~/Applications/ClipboardBridgeMac.app. No secret
   or received plaintext is stored in saveable UI state; Android's visible code is
   not rememberSaveable and is cleared when the Activity leaves the foreground.
-
-Hardware validation and known lower-level BLE history: [testing guide](testing.md).
 
 ## 2026-11-02: 재연결 시 GATT 데이터베이스 유지
 

@@ -63,7 +63,7 @@ ClipboardBridge는 Mac과 Galaxy 휴대폰 사이에서 텍스트와 이미지�
 - [사용 가이드](docs/user-guide.md): 설치, 연결, 설정, 문제 해결
 - [개인정보 안내](PRIVACY.md): 저장하고 보내는 정보, 권한을 쓰는 이유
 - [빌드와 배포](docs/building.md): 직접 빌드하고 테스트하는 방법
-- 개발 문서: [구조](docs/architecture.md), [블루투스 규칙](docs/ble-protocol.md), [네트워크 전송 규칙](docs/lan-protocol.md), [테스트 기록](docs/testing.md)
+- 개발 문서: [구조](docs/architecture.md), [블루투스 규칙](docs/ble-protocol.md), [네트워크 전송 규칙](docs/lan-protocol.md)
 
 ## 라이선스
 
