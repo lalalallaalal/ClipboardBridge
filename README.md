@@ -1,3 +1,5 @@
+<img src="macos/ClipboardBridgeMac/ClipboardBridgeMac/Assets.xcassets/AppIcon.appiconset/icon_256.png" width="112" alt="ClipboardBridge 아이콘">
+
 # ClipboardBridge
 
 **Mac에서 복사하고 Galaxy에서 바로 붙여넣으세요. 반대로도 됩니다.**
@@ -24,8 +26,6 @@ ClipboardBridge는 Mac과 Galaxy 휴대폰 사이에서 텍스트와 이미지�
 실제 기기로 확인한 조합은 **macOS 27(Apple 칩)과 Galaxy S23(Android 16)** 하나입니다. 다른 버전과 기종은 설치 조건만 맞춘 상태이니, 써 보고 문제가 있으면 이슈로 알려 주세요.
 
 ## 설치
-
-> 설치 파일은 아직 준비 중입니다. 올라오기 전에는 [직접 빌드](docs/building.md)해서 쓸 수 있습니다.
 
 [최신 버전](../../releases/latest)에서 두 파일을 내려받으세요. 두 앱은 항상 같은 버전끼리 써야 합니다.
 

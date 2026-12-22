@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Themed icons use only the shape, so the lines and the edge of the clip are cut out. -->
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M40.98,32.61 H67.02 A8.37,8.37 0 0 1 75.39,40.98 V76.69 A2.42,2.42 0 0 1 72.97,79.11 H68.51 A2.42,2.42 0 0 1 66.09,76.69 V74.92 A12.09,12.09 0 0 0 41.91,74.92 V76.69 A2.42,2.42 0 0 1 39.49,79.11 H35.03 A2.42,2.42 0 0 1 32.61,76.69 V40.98 A8.37,8.37 0 0 1 40.98,32.61 Z M42.85,45.82 H57.72 A2.33,2.33 0 0 1 60.05,48.15 V48.14 A2.33,2.33 0 0 1 57.72,50.47 H42.85 A2.33,2.33 0 0 1 40.52,48.14 V48.15 A2.33,2.33 0 0 1 42.85,45.82 Z M50.28,54.0 H65.15 A2.33,2.33 0 0 1 67.48,56.33 V56.32 A2.33,2.33 0 0 1 65.15,58.65 H50.28 A2.33,2.33 0 0 1 47.95,56.32 V56.33 A2.33,2.33 0 0 1 50.28,54.0 Z" />
+</vector>

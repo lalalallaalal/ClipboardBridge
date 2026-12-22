@@ -21,7 +21,7 @@ android {
 
     buildTypes {
         release {
-            // Installs over the personal debug builds without losing data. Use a real upload key before distributing.
+            // Local builds only. sign-release.sh replaces this signature with the distribution key.
             signingConfig = signingConfigs.getByName("debug")
             optimization {
                 // Whole app: limiting this to library packages split package-private Kotlin classes and crashed at launch.

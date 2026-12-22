@@ -41,16 +41,18 @@ cd android && ./gradlew :app:assembleRelease
 ```
 
 ```bash
-xcodebuild -project macos/ClipboardBridgeMac/ClipboardBridgeMac.xcodeproj -scheme ClipboardBridgeMac -configuration Release -destination 'generic/platform=macOS' -derivedDataPath /tmp/ClipboardBridgeDerivedData ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- build
+xcodebuild -project macos/ClipboardBridgeMac/ClipboardBridgeMac.xcodeproj -scheme ClipboardBridgeMac -configuration Release -destination 'generic/platform=macOS' -derivedDataPath /tmp/ClipboardBridgeDerivedData ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- DEPLOYMENT_POSTPROCESSING=YES STRIP_STYLE=non-global COPY_PHASE_STRIP=YES build
 ```
+
+`DEPLOYMENT_POSTPROCESSING`부터 세 설정은 실행 파일에서 디버그 정보를 뺍니다. 빼지 않으면 빌드한 컴퓨터의 폴더 경로가 남습니다.
 
 ```bash
 ditto -c -k --keepParent /tmp/ClipboardBridgeDerivedData/Build/Products/Release/ClipboardBridgeMac.app ClipboardBridgeMac.zip
 ```
 
-결과물은 `android/app/build/outputs/apk/release/app-release.apk`와 `ClipboardBridgeMac.zip`입니다.
+결과물은 `android/app/build/outputs/apk/release/app-release.apk`와 `ClipboardBridgeMac.zip`입니다. 이 APK는 개발용 키로 서명돼 있어 직접 쓰는 용도입니다.
 
 ## 서명
 
-- **Galaxy**: 지금 `release` 빌드는 각 컴퓨터의 개발용 키로 서명합니다. 공개 배포 전에는 전용 키로 바꿔야 합니다. 키가 달라지면 이미 설치된 앱을 업데이트할 수 없으므로, 처음 배포하기 전에 정하고 잃어버리지 않게 보관합니다. 키와 비밀번호는 저장소에 넣지 않습니다.
+- **Galaxy**: 나눠 줄 APK는 `android/sign-release.sh`로 배포용 키를 써서 다시 서명합니다. 결과물은 `dist/ClipboardBridge-Galaxy.apk`입니다. 키가 달라지면 이미 설치된 앱을 업데이트할 수 없으므로 키 파일과 비밀번호를 잃어버리지 않게 보관하고, 저장소에는 넣지 않습니다.
 - **Mac**: Apple 개발자 계정 없이 임시 서명(ad hoc)만 합니다. 그래서 내려받은 사람이 처음 열 때 **그래도 열기**를 눌러야 합니다. 이 안내를 없애려면 개발자 ID 서명과 Apple 공증이 필요합니다.

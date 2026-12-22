@@ -22,3 +22,6 @@ local.properties
 .env.*
 *.keystore
 *.jks
+
+# Files for distribution
+/dist/
