@@ -38,6 +38,9 @@ nonisolated struct PeerCandidates {
             rejectedUntil.removeValue(forKey: oldest)
         }
     }
+    /// While a QR is shown, phones that have not scanned it keep failing. Rest them longer when several are nearby,
+    /// so every phone gets a turn; a single phone is retried right away because it may have scanned by now.
+    static func pairingCooldown(visible: Int) -> TimeInterval { 5 * TimeInterval(min(max(visible, 1), 3)) }
     mutating func choose(_ candidates: [(id: UUID, rssi: Int)], preferred: UUID?, now: TimeInterval) -> UUID? {
         rejectedUntil = rejectedUntil.filter { $0.value > now }
         let eligible = candidates.filter { rejectedUntil[$0.id] == nil }

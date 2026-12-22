@@ -32,7 +32,7 @@ class HistoryStore(context: Context) {
         private set
     var entries by mutableStateOf<List<HistorySummary>>(emptyList())
         private set
-    var status by mutableStateOf("앞으로 공유한 항목을 이 기기에 암호화해 보관합니다.")
+    var status by mutableStateOf("주고받은 내용을 이 휴대폰에 암호화해서 보관해요.")
         private set
     private val directory = File(context.noBackupFilesDir, "shared-history-v1")
     private val resolver = context.applicationContext.contentResolver
@@ -45,7 +45,7 @@ class HistoryStore(context: Context) {
         override fun run() { refresh(); main.postDelayed(this, 60000) }
     }
     init {
-        if (!enabled) status = "보관 꺼짐 — 기존 기록은 유지됩니다."
+        if (!enabled) status = "기록을 더 남기지 않아요. 지금까지의 기록은 그대로 있어요."
         refresh(); main.postDelayed(refreshTimer, 60000)
     }
     private fun storage(): HistoryArchive {
@@ -68,21 +68,21 @@ class HistoryStore(context: Context) {
         val store = storage(); val rows = store.list(); val damaged = store.damagedFiles
         main.post {
             entries = rows
-            if (damaged) status = "일부 기록을 읽지 못했습니다. 안전을 위해 새 보관을 중지했습니다. 전체 삭제로 초기화할 수 있습니다."
+            if (damaged) status = "일부 기록을 읽지 못해 새 기록을 남기지 않고 있어요. ‘전체 삭제’를 누르면 처음부터 다시 시작할 수 있어요."
         }
     }
     private fun failed(message: String) { main.post { status = message } }
     fun updateEnabled(value: Boolean) {
         enabled = value; generation.incrementAndGet()
         preferences.edit { putBoolean("enabled", value) }
-        status = if (value) "앞으로 공유한 항목부터 보관합니다." else "보관 꺼짐 — 기존 기록은 유지됩니다."
+        status = if (value) "지금부터 주고받는 내용을 보관해요." else "기록을 더 남기지 않아요. 지금까지의 기록은 그대로 있어요."
     }
     fun refresh() {
-        worker.execute { try { publish() } catch (_: Exception) { failed("기록을 열지 못했습니다. 전송은 계속 사용할 수 있습니다.") } }
+        worker.execute { try { publish() } catch (_: Exception) { failed("기록을 열지 못했어요. 보내고 받는 데는 문제없어요.") } }
     }
     fun record(direction: HistoryDirection, kind: HistoryKind, payload: ByteArray) {
         if (!enabled) return
-        if (pending.incrementAndGet() > 8) { pending.decrementAndGet(); status = "기록 저장이 밀려 이번 항목은 보관하지 못했습니다."; return }
+        if (pending.incrementAndGet() > 8) { pending.decrementAndGet(); status = "한꺼번에 많이 주고받아 방금 내용은 기록하지 못했어요."; return }
         val epoch = generation.get()
         val record = HistoryRecord(direction = direction, kind = kind, payload = payload.copyOf())
         worker.execute {
@@ -90,7 +90,7 @@ class HistoryStore(context: Context) {
                 if (epoch != generation.get()) return@execute
                 val thumbnail = if (kind == HistoryKind.IMAGE) thumbnail(record.payload) else null
                 storage().append(record.copy(thumbnail = thumbnail)); publish()
-            } catch (_: Exception) { failed("일부 기록을 저장하지 못했습니다. 전송 결과에는 영향이 없습니다.") }
+            } catch (_: Exception) { failed("일부 기록을 저장하지 못했어요. 보내고 받는 데는 문제없어요.") }
             finally { pending.decrementAndGet() }
         }
     }
@@ -120,7 +120,7 @@ class HistoryStore(context: Context) {
             try {
                 val record = readRecord(id)
                 main.post { completion(record) }
-            } catch (_: Exception) { failed("기록이 만료·삭제되었거나 읽을 수 없습니다."); runCatching { publish() } }
+            } catch (_: Exception) { failed("이 기록을 열 수 없어요. 보관 기간이 지났거나 삭제됐을 수 있어요."); runCatching { publish() } }
         }
     }
     suspend fun previewImage(id: UUID): Bitmap? = suspendCancellableCoroutine { continuation ->
@@ -142,8 +142,8 @@ class HistoryStore(context: Context) {
         worker.execute {
             val saved = try { export(readRecord(id)); true } catch (_: Exception) { runCatching { publish() }; false }
             main.post {
-                status = if (saved) "갤러리의 ClipboardBridge 앨범에 저장했습니다."
-                    else "이미지를 저장하지 못했습니다. 기록이 만료됐거나 저장 공간이 부족할 수 있어요."
+                status = if (saved) "갤러리의 ClipboardBridge 앨범에 저장했어요."
+                    else "이미지를 저장하지 못했어요. 보관 기간이 지났거나 저장 공간이 부족할 수 있어요."
                 completion(status)
             }
         }
@@ -168,8 +168,8 @@ class HistoryStore(context: Context) {
     }
     fun delete(id: UUID) {
         worker.execute {
-            try { storage().delete(id); publish(); main.post { status = "이 기기에서 기록을 삭제했습니다." } }
-            catch (_: Exception) { failed("기록을 삭제하지 못했습니다.") }
+            try { storage().delete(id); publish(); main.post { status = "기록을 삭제했어요." } }
+            catch (_: Exception) { failed("기록을 삭제하지 못했어요.") }
         }
     }
     fun clear() {
@@ -178,8 +178,8 @@ class HistoryStore(context: Context) {
             try {
                 directory.listFiles().orEmpty().filter { it.extension in listOf("cbh", "tmp") }.forEach { check(it.delete()) }
                 archive = null
-                main.post { entries = emptyList(); status = "이 기기의 기록을 모두 삭제했습니다." }
-            } catch (_: Exception) { failed("기록을 삭제하지 못했습니다.") }
+                main.post { entries = emptyList(); status = "이 휴대폰의 기록을 모두 삭제했어요." }
+            } catch (_: Exception) { failed("기록을 삭제하지 못했어요.") }
         }
     }
 }

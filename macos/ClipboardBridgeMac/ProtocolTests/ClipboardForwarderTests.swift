@@ -51,4 +51,11 @@ final class ClipboardForwarderTests: XCTestCase {
         _ = buffer.observe(changeCount: Int.min + 2, text: "new local copy", now: 1)
         XCTAssertEqual(buffer.take(now: 2, canSend: true), "new local copy")
     }
+
+    func testSecretsMarkedByPasswordManagersAreRecognised() {
+        XCTAssertTrue(ClipboardForwarder.isPrivate(types: ["public.utf8-plain-text", "org.nspasteboard.ConcealedType"]))
+        XCTAssertTrue(ClipboardForwarder.isPrivate(types: ["org.nspasteboard.TransientType", "public.utf8-plain-text"]))
+        XCTAssertFalse(ClipboardForwarder.isPrivate(types: ["public.utf8-plain-text", "public.html"]))
+        XCTAssertFalse(ClipboardForwarder.isPrivate(types: []))
+    }
 }

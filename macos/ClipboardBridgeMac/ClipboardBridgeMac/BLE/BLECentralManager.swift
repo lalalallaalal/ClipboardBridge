@@ -13,7 +13,7 @@ struct DiscoveredPhone: Identifiable {
 
 @MainActor
 final class BLECentralManager: NSObject, ObservableObject {
-    @Published private(set) var status = "연결 코드를 등록한 뒤 S23 서버를 검색해 주세요."
+    @Published private(set) var status = "Galaxy와 연결하면 바로 주고받을 수 있어요."
     @Published private(set) var devices: [DiscoveredPhone] = []
     @Published private(set) var active = false
     @Published private(set) var ready = false
@@ -21,7 +21,7 @@ final class BLECentralManager: NSObject, ObservableObject {
     @Published private(set) var hasPairing = false
     @Published private(set) var lanReady = false
     @Published private(set) var lanDiagnostic = ""
-    @Published private(set) var lanStatus = "LAN 연결 대기"
+    @Published private(set) var lanStatus = "고속 연결을 기다리고 있어요."
     @Published private(set) var benchmarking = false
     @Published private(set) var benchmarkResult = ""
     let history = HistoryStore()
@@ -44,7 +44,7 @@ final class BLECentralManager: NSObject, ObservableObject {
     @Published private(set) var transportStatus = "쓰기 요청 0 · 완료 0 · 알림 0"
     @Published private(set) var lastConnectionFailure = ""
     @Published private(set) var autoForwardEnabled = UserDefaults.standard.bool(forKey: "ClipboardBridge.autoForward")
-    @Published private(set) var autoForwardStatus = "연결 후 새로 복사한 텍스트·이미지를 자동 전송할 수 있습니다."
+    @Published private(set) var autoForwardStatus = "연결되면 새로 복사한 내용을 자동으로 보낼 수 있어요."
     @Published private(set) var autoConnectionEnabled = UserDefaults.standard.bool(forKey: "ClipboardBridge.autoConnection")
     private var reconnect = ReconnectPolicy()
     private var candidates = PeerCandidates()
@@ -55,6 +55,14 @@ final class BLECentralManager: NSObject, ObservableObject {
     private var nextClipboardPoll: TimeInterval = 0
     private let pairingStore = PairingStore()
     private var secret: Data?
+    /// QR pairing. The code exists only in memory until a phone proves it knows it, so cancelling keeps the old pairing.
+    @Published private(set) var pairingQR: String?
+    @Published private(set) var pairedByQR = 0
+    /// Bluetooth is off or not permitted, so waiting for a scan cannot succeed yet.
+    @Published private(set) var radioNotice = ""
+    private var offeredSecret: Data? { didSet { pairingQR = offeredSecret.map(PairingQR.payload) } }
+    private var offerDeadline: TimeInterval = 0
+    private var autoConnectionBeforeOffer = false
     private var credentialsLoaded = false
     private var transferStarted: TimeInterval?
     private var nextTransportUpdate: TimeInterval = 0
@@ -107,7 +115,7 @@ final class BLECentralManager: NSObject, ObservableObject {
     func retryLAN() { if hasPairing && active { lan.retry() } }
     func runLANBenchmark() {
         guard lanReady, !waiting else { return }
-        benchmarking = true; waiting = true; benchmarkResult = "LAN 속도 측정 중 (클립보드 접근 없음)"
+        benchmarking = true; waiting = true; benchmarkResult = "전송 속도를 재고 있어요. 클립보드 내용은 쓰지 않아요."
         benchmarkTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.benchmarking = false; self.waiting = self.session?.waitingForContent == true || self.lan.sending }
@@ -115,17 +123,17 @@ final class BLECentralManager: NSObject, ObservableObject {
             for size in [1_048_576, 4_194_304] {
                 var samples: [Double] = []
                 for _ in 0..<20 {
-                    if Task.isCancelled { self.benchmarkResult = "측정 취소됨"; return }
+                    if Task.isCancelled { self.benchmarkResult = "속도 재기를 취소했어요."; return }
                     let result: Result<LanClient.Delivery, Error> = await withCheckedContinuation { continuation in
                         if !self.lan.send(kind: .probe, bytes: Data(repeating: 0xA5, count: size), completion: { continuation.resume(returning: $0) }) {
                             continuation.resume(returning: .failure(SecureProtocol.Failure.notReady))
                         }
                     }
-                    guard case let .success(delivery) = result else { self.benchmarkResult = "LAN 측정 실패 — 연결 상태를 확인해 주세요."; return }
+                    guard case let .success(delivery) = result else { self.benchmarkResult = "속도를 재지 못했어요. 연결 상태를 확인해 주세요."; return }
                     samples.append(delivery.seconds)
                 }
                 let sorted = samples.sorted(), p95 = sorted[18]
-                summaries.append(String(format: "%d MiB · P95 %.0fms · 평균 %.1f MiB/s", size / 1_048_576, p95 * 1000, Double(size) / 1_048_576 / (samples.reduce(0,+) / Double(samples.count))))
+                summaries.append(String(format: "%dMB · 느린 쪽 5%% 경계 %.0fms · 평균 초당 %.1fMB", size / 1_048_576, p95 * 1000, Double(size) / 1_048_576 / (samples.reduce(0,+) / Double(samples.count))))
             }
             self.benchmarkResult = summaries.joined(separator: "\n")
         }
@@ -137,14 +145,14 @@ final class BLECentralManager: NSObject, ObservableObject {
         else {
             clipboardPreparation?.cancel(); clipboardPreparation = nil
             clipboardForwarder.reset()
-            autoForwardStatus = enabled ? "보안 연결 후 새로 복사한 텍스트·이미지부터 보냅니다." : "자동 보내기 꺼짐"
+            autoForwardStatus = enabled ? "연결되면 그때부터 새로 복사한 내용을 보내요." : "자동 보내기가 꺼져 있어요."
         }
     }
     private func armClipboardForwarder() {
         // Do not read/send whatever happened to be copied before opting in or connecting.
         clipboardForwarder.arm(changeCount: NSPasteboard.general.changeCount)
         nextClipboardPoll = now + (lanReady ? 0.1 : 0.25)
-        autoForwardStatus = "자동 보내기 켜짐 — 이제 Mac에서 텍스트나 이미지를 복사하세요."
+        autoForwardStatus = "자동 보내기가 켜져 있어요. 새로 복사한 내용부터 보내요."
     }
     private func pollClipboard() {
         guard canShare, autoForwardEnabled, now >= nextClipboardPoll else { return }
@@ -162,21 +170,26 @@ final class BLECentralManager: NSObject, ObservableObject {
                 let text = pasteboard.string(forType: .string)
                 guard pasteboard.changeCount == count else { return }
                 switch clipboardForwarder.observe(changeCount: count, text: text, now: now) {
-                case .text, .image: autoForwardStatus = waiting ? "전송 완료 후 가장 최근 복사를 보냅니다." : "새 복사 감지됨"
-                case .emptyOrNonText: autoForwardStatus = "자동 전송 건너뜀 — 텍스트나 이미지가 없습니다."
-                case .tooLarge: autoForwardStatus = "자동 전송 건너뜀 — 텍스트는 최대 64 KiB입니다."
+                case .text, .image: autoForwardStatus = waiting ? "지금 보내는 것이 끝나면 방금 복사한 내용을 보내요." : "새로 복사한 내용이 있어요."
+                case .emptyOrNonText: autoForwardStatus = "방금 복사한 것은 텍스트나 이미지가 아니라서 보내지 않았어요."
+                case .tooLarge: autoForwardStatus = "텍스트가 너무 길어 보내지 않았어요. 한 번에 64KB(한글 약 2만 자)까지 보낼 수 있어요."
                 }
             }
         }
         if let item = clipboardForwarder.takeItem(now: now, canSend: !waiting, imagesAllowed: lanReady, debounce: lanReady ? 0.05 : 0.3) {
-            autoForwardStatus = "새로 복사한 내용 자동 전송 중"
+            // Checked here, after the debounce: some apps add the mark a moment after the text.
+            guard !ClipboardForwarder.isPrivate(types: pasteboard.types?.map(\.rawValue) ?? []) else {
+                autoForwardStatus = "비밀번호처럼 숨겨야 하는 내용이라 보내지 않았어요. 필요하면 ‘클립보드 보내기’를 눌러 주세요."
+                return
+            }
+            autoForwardStatus = "새로 복사한 내용을 보내고 있어요."
             switch item { case let .text(text): sendText(text); case let .image(image): sendImage(image) }
         }
     }
     private func prepareImage(_ data: Data, count: Int, automatic: Bool) {
         clipboardPreparation?.cancel()
         let connection = generation
-        if automatic { autoForwardStatus = "이미지 크기 최적화 중" } else { delivery = "이미지 크기 최적화 중" }
+        if automatic { autoForwardStatus = "이미지를 보내기 좋은 크기로 줄이고 있어요." } else { delivery = "이미지를 보내기 좋은 크기로 줄이고 있어요." }
         let allowJPEG = lan.acceptsJPEG
         clipboardPreparation = Task { [weak self] in
             let conversion = Task.detached(priority: .userInitiated) { try? ClipboardImage.prepare(data, highSpeed: true, allowJPEG: allowJPEG) }
@@ -185,13 +198,13 @@ final class BLECentralManager: NSObject, ObservableObject {
                   NSPasteboard.general.changeCount == count, !automatic || self.autoForwardEnabled else { return }
             self.clipboardPreparation = nil
             guard let image else {
-                if automatic { self.autoForwardStatus = "이미지를 읽거나 8 MiB 이하로 줄이지 못했습니다." }
-                else { self.delivery = "이미지를 읽거나 8 MiB 이하로 줄이지 못했습니다." }
+                if automatic { self.autoForwardStatus = "이미지를 읽지 못했거나 너무 커서 보내지 못했어요." }
+                else { self.delivery = "이미지를 읽지 못했거나 너무 커서 보내지 못했어요." }
                 return
             }
             if automatic {
                 self.clipboardForwarder.observe(changeCount: count, image: image, now: self.now)
-                self.autoForwardStatus = self.waiting ? "전송 완료 후 최신 이미지를 보냅니다." : "이미지 준비 완료"
+                self.autoForwardStatus = self.waiting ? "지금 보내는 것이 끝나면 방금 복사한 이미지를 보내요." : "이미지를 보낼 준비가 됐어요."
             } else { self.sendImage(image) }
         }
     }
@@ -202,31 +215,64 @@ final class BLECentralManager: NSObject, ObservableObject {
         guard !credentialsLoaded else { return }
         do {
             secret = try pairingStore.load(); hasPairing = secret != nil; credentialsLoaded = true
-            status = hasPairing ? "저장된 연결 코드가 있습니다. S23 서버를 검색해 주세요." : "S23에서 연결 코드를 만들고 여기에 등록해 주세요."
-        } catch { status = "키체인에서 연결 코드를 불러오지 못했습니다. 코드를 다시 등록해 주세요." }
+            status = hasPairing ? "‘연결 시작’을 누르면 Galaxy와 연결돼요." : "QR로 Galaxy와 연결해 주세요."
+        } catch { status = "키체인에서 연결 정보를 불러오지 못했어요. 앱을 다시 열어 키체인 접근을 허용하거나, QR로 다시 연결해 주세요." }
     }
     func savePairing(_ code: String) -> Bool {
         let value: Data
         do { value = try SecureProtocol.parseSecret(code) }
-        catch { status = "코드 형식을 확인해 주세요. 공백·하이픈을 제외한 32자리 숫자 0–9와 영문 A–F가 필요합니다."; return false }
+        catch { status = "코드를 확인해 주세요. 숫자와 영문 A–F로 된 32자리여야 해요."; return false }
         do {
             stop()
             try pairingStore.save(value)
             secret = value; hasPairing = true; credentialsLoaded = true
-            status = "연결 코드를 키체인에 저장했습니다. S23 서버를 검색해 주세요."
+            status = "연결 코드를 저장했어요. Galaxy를 찾고 있어요."
             return true
-        } catch { status = "연결 코드를 키체인에 저장하지 못했습니다. 키체인 접근 권한을 확인하고 다시 저장해 주세요."; return false }
+        } catch { status = "연결 코드를 저장하지 못했어요. 키체인 접근을 허용한 뒤 다시 저장해 주세요."; return false }
+    }
+    /// Shows a fresh code and looks for the phone that scans it.
+    func beginQRPairing() {
+        loadPairing()
+        let previous = offeredSecret == nil ? autoConnectionEnabled : autoConnectionBeforeOffer
+        lan.stop(reason: "QR 스캔을 기다리고 있어요.", forgetOffer: true)
+        autoConnectionBeforeOffer = previous
+        offeredSecret = SecureProtocol.randomBytes(16)
+        offerDeadline = now + PairingQR.lifetime
+        autoConnectionEnabled = true // Not persisted: only a completed pairing changes the stored preference.
+        reconnect.enable(now: now)
+        lastConnectionFailure = ""
+        retryNow()
+    }
+    func cancelQRPairing(reason: String = "QR 연결을 취소했어요.") {
+        guard offeredSecret != nil else { return }
+        let resume = autoConnectionBeforeOffer && secret != nil
+        offeredSecret = nil
+        autoConnectionEnabled = autoConnectionBeforeOffer
+        reconnect.disable()
+        shutdown(reason: reason)
+        if resume { reconnect.enable(now: now); retryNow() }
+    }
+    private func completeQRPairing() {
+        guard let value = offeredSecret else { return }
+        offeredSecret = nil
+        secret = value; hasPairing = true; credentialsLoaded = true
+        UserDefaults.standard.set(true, forKey: "ClipboardBridge.autoConnection")
+        do { try pairingStore.save(value) }
+        catch { status = "연결됐지만 키체인에 저장하지 못했어요. 앱을 다시 켜면 QR로 한 번 더 연결해야 해요." }
+        pairedByQR += 1
     }
     func forgetPairing() {
         stop()
-        do { try pairingStore.clear(); secret = nil; hasPairing = false; preferredPeer = nil; UserDefaults.standard.removeObject(forKey: "ClipboardBridge.authenticatedPeer"); status = "연결 코드를 삭제했습니다." }
-        catch { status = "키체인 연결 코드를 삭제하지 못했습니다." }
+        do { try pairingStore.clear(); secret = nil; hasPairing = false; preferredPeer = nil; UserDefaults.standard.removeObject(forKey: "ClipboardBridge.authenticatedPeer"); status = "연결 코드를 삭제했어요." }
+        catch { status = "연결 코드를 삭제하지 못했어요. 다시 시도해 주세요." }
     }
     func startBackground() {
         loadPairing()
         if autoConnectionEnabled { setAutoConnection(true) }
     }
     func setAutoConnection(_ enabled: Bool) {
+        // An explicit choice ends a pending QR; its code is worthless from here on.
+        offeredSecret = nil
         autoConnectionEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "ClipboardBridge.autoConnection")
         if enabled {
@@ -237,7 +283,7 @@ final class BLECentralManager: NSObject, ObservableObject {
             else { retryNow() }
         } else {
             reconnect.disable()
-            shutdown(reason: "일시 중지됨 — 자동 연결을 켜면 다시 연결합니다.")
+            shutdown(reason: "연결을 껐어요. 자동 연결을 켜면 다시 연결돼요.")
         }
     }
     func retryNow() {
@@ -250,19 +296,20 @@ final class BLECentralManager: NSObject, ObservableObject {
         tick()
     }
     func systemWillSleep() {
-        lan.stop(reason: "잠자기 후 LAN 재연결 대기", forgetOffer: true)
+        cancelQRPairing(reason: "Mac이 잠들어 QR 연결을 취소했어요.")
+        lan.stop(reason: "Mac이 깨어나면 고속 연결을 다시 할게요.", forgetOffer: true)
         reconnect.suspend()
         clearConnection()
         phase = .waiting; active = autoConnectionEnabled
-        status = "잠자기 중 — 깨어나면 자동 연결을 재개합니다."
+        status = "Mac이 깨어나면 자동으로 다시 연결할게요."
         if !active { cancelTicker() }
     }
     func systemDidWake() {
         guard reconnect.sleeping else { return }
         reconnect.wake(now: now)
-        guard autoConnectionEnabled else { status = "일시 중지됨 — 자동 연결은 꺼져 있습니다."; return }
+        guard autoConnectionEnabled else { status = "자동 연결이 꺼져 있어요."; return }
         active = true; phase = .waiting
-        status = "깨어남 — Bluetooth 준비 후 다시 연결합니다."
+        status = "블루투스가 준비되면 다시 연결할게요."
         ensureTicker()
     }
     func startScan() {
@@ -274,14 +321,14 @@ final class BLECentralManager: NSObject, ObservableObject {
         reconnect.consumeAttempt()
         clearConnection()
         loadPairing()
-        guard secret != nil else {
+        guard (offeredSecret ?? secret) != nil else {
             active = autoConnectionEnabled; phase = .waiting
             reconnect.waitForEvent()
             if !active { cancelTicker() }
             return
         }
         active = true; phase = .bluetooth
-        status = "Bluetooth 상태와 권한 확인 중"
+        status = "블루투스를 확인하고 있어요."
         if !lanReady { sent = 0; delivered = 0; received = 0; progress = 0; delivery = "—" }
         writeRequests = 0; writeCompletions = 0; notificationCount = 0; updateTransportStatus()
         phaseDeadline = now + 15
@@ -307,16 +354,16 @@ final class BLECentralManager: NSObject, ObservableObject {
     func connect(to id: UUID) {
         guard canSelectDevice, let peripheral = peripherals[id], let central, central.state == .poweredOn else { return }
         central.stopScan(); selected = peripheral; peripheral.delegate = self
-        phase = .connecting; phaseDeadline = now + 15; status = "기기에 연결 중"
+        phase = .connecting; phaseDeadline = now + 15; status = "Galaxy에 연결하고 있어요."
         central.connect(peripheral)
     }
     /// User pause: persistent, so waking/relaunching cannot silently undo it.
-    func stop(reason: String = "일시 중지됨 — 다시 연결하려면 자동 연결을 켜 주세요.") {
+    func stop(reason: String = "연결을 껐어요. ‘다시 연결’을 누르면 다시 연결돼요.") {
         setAutoConnection(false)
         status = reason
     }
     /// App termination releases resources, preserving the next-login preference.
-    func shutdown(reason: String = "종료됨") {
+    func shutdown(reason: String = "앱을 종료했어요.") {
         benchmarkTask?.cancel(); benchmarkTask = nil
         lan.stop(reason: reason, forgetOffer: true)
         cancelTicker(); clearConnection()
@@ -341,22 +388,26 @@ final class BLECentralManager: NSObject, ObservableObject {
             progress = 0
             clipboardPreparation?.cancel(); clipboardPreparation = nil
             clipboardForwarder.reset()
-            autoForwardStatus = autoForwardEnabled ? "연결 후 새로 복사한 텍스트·이미지를 기다립니다." : "자동 보내기 꺼짐"
-            if waiting { delivery = "전송 취소됨" }
+            autoForwardStatus = autoForwardEnabled ? "연결되면 그때부터 새로 복사한 내용을 보내요." : "자동 보내기가 꺼져 있어요."
+            if waiting { delivery = "연결이 끊겨 보내지 못했어요." }
         }
         waiting = lan.sending || benchmarking; ready = false; authenticated = false
     }
     private func failed(_ reason: String, authenticationFailure: Bool = false) {
         lastConnectionFailure = reason
-        if let selected { candidates.reject(selected.identifier, until: now + (authenticationFailure ? 60 : 5)) }
+        // Until the phone scans the QR it still answers with its old code, so look again soon instead of backing off.
+        let pairing = offeredSecret != nil
+        let cooldown = pairing ? PeerCandidates.pairingCooldown(visible: devices.count) : authenticationFailure ? 60 : 5
+        if let selected { candidates.reject(selected.identifier, until: now + cooldown) }
         clearConnection()
         if autoConnectionEnabled {
+            if pairing { reconnect.enable(now: now) }
             reconnect.failed(now: now)
             active = true; phase = .waiting
-            status = reason + " · 자동 재연결 대기"
+            status = pairing ? "Galaxy가 QR을 스캔하기를 기다리고 있어요." : reason + " 자동으로 다시 시도할게요."
             ensureTicker()
         } else if lanReady {
-            active = true; phase = .waiting; status = reason + " · LAN 공유 유지"
+            active = true; phase = .waiting; status = reason + " 고속 연결은 그대로예요."
             ensureTicker()
         } else {
             cancelTicker(); active = false; phase = .idle; status = reason
@@ -365,7 +416,7 @@ final class BLECentralManager: NSObject, ObservableObject {
     private func waitForRadio(_ reason: String) {
         clearConnection(keepCentral: autoConnectionEnabled)
         reconnect.waitForEvent()
-        active = autoConnectionEnabled || lanReady; phase = .waiting; status = reason
+        active = autoConnectionEnabled || lanReady; phase = .waiting; status = reason; radioNotice = reason
         if !active { cancelTicker() }
     }
     func sendClipboard() {
@@ -380,11 +431,11 @@ final class BLECentralManager: NSObject, ObservableObject {
             clipboardPreparation?.cancel(); clipboardPreparation = nil
             clipboardForwarder.arm(changeCount: count)
             sendText(text)
-        } else { delivery = "클립보드에 텍스트나 이미지가 없습니다." }
+        } else { delivery = "복사해 둔 텍스트나 이미지가 없어요." }
     }
     func sendImage(_ image: ClipboardImage) {
-        guard lanReady else { delivery = "이미지는 LAN 고속 연결 후 보낼 수 있습니다. 같은 네트워크와 권한을 확인해 주세요."; return }
-        guard image.format == .png || lan.acceptsJPEG else { delivery = "이 사진은 JPEG라 Galaxy 앱을 최신 버전으로 업데이트해야 보낼 수 있습니다."; return }
+        guard lanReady else { delivery = "이미지는 고속 연결됐을 때 보낼 수 있어요. Galaxy와 같은 네트워크에 연결해 주세요."; return }
+        guard image.format == .png || lan.acceptsJPEG else { delivery = "이 사진을 보내려면 Galaxy 앱을 최신 버전으로 업데이트해 주세요."; return }
         sendLAN(kind: .image, bytes: image.data)
     }
     private func sendLAN(kind: LanProtocol.Kind, bytes: Data) {
@@ -399,31 +450,31 @@ final class BLECentralManager: NSObject, ObservableObject {
                 self.delivered += 1; self.progress = 1
                 let copy: String
                 switch value.copyStatus {
-                case 1: copy = "S23 자동 복사 완료"
-                case 2: copy = "수신 완료 · 잠금 해제 후 복사"
-                case 3: copy = "수신 완료 · S23 복사 실패"
-                default: copy = "수신 완료 · S23 복사 버튼 사용"
+                case 1: copy = "Galaxy에 복사됐어요"
+                case 2: copy = "Galaxy에 도착했어요. 잠금을 풀면 복사돼요"
+                case 3: copy = "Galaxy에 도착했지만 복사하지 못했어요"
+                default: copy = "Galaxy에 도착했어요. Galaxy에서 ‘받은 내용 복사’를 눌러 주세요"
                 }
-                self.delivery = String(format: "%@ · %d바이트 · 전송 %.0fms · 감지 후 %.0fms", copy, bytes.count, value.seconds * 1000, (self.now - observed) * 1000)
-                self.autoForwardStatus = "LAN 전달 확인됨 — 다음 복사를 기다립니다."
-            case .failure: self.delivery = "LAN 전송 취소/실패 — 연결 후 새로 복사해 주세요."
+                self.delivery = "\(copy) · \(sizeText(bytes.count)) · \(durationText(self.now - observed))"
+                self.autoForwardStatus = "잘 도착했어요. 다음에 복사하는 내용을 기다리고 있어요."
+            case .failure: self.delivery = "보내지 못했어요. 연결을 확인하고 다시 복사해 주세요."
             }
         }
-        if accepted { sent += 1; waiting = true; progress = 0; delivery = "LAN 암호화 전송 중 · \(bytes.count)바이트" }
+        if accepted { sent += 1; waiting = true; progress = 0; delivery = "Galaxy로 보내고 있어요 · \(sizeText(bytes.count))" }
     }
     /// Also used by fixed-fixture integration probes; never reads an OS clipboard.
     func sendText(_ text: String) {
         if lanReady {
-            guard let bytes = try? SecureProtocol.textBytes(text) else { delivery = "텍스트는 UTF-8 기준 64 KiB 이하여야 합니다."; return }
+            guard let bytes = try? SecureProtocol.textBytes(text) else { delivery = "텍스트는 한 번에 64KB(한글 약 2만 자)까지 보낼 수 있어요."; return }
             sendLAN(kind: .text, bytes: bytes); return
         }
         guard authenticated, !waiting, let session else { return }
-        guard !text.isEmpty, text.utf8.count <= SecureProtocol.maxText else { delivery = "1바이트 이상, UTF-8 기준 64 KiB 이하의 텍스트만 보낼 수 있습니다."; return }
+        guard !text.isEmpty, text.utf8.count <= SecureProtocol.maxText else { delivery = "텍스트는 한 번에 64KB(한글 약 2만 자)까지 보낼 수 있어요."; return }
         do {
             let events = try session.sendText(text, now: now)
             transferStarted = now
             pendingHistoryText = text
-            sent += 1; waiting = true; progress = 0; delivery = "암호화된 텍스트 전송 중"
+            sent += 1; waiting = true; progress = 0; delivery = "텍스트를 보내고 있어요."
             try process(events)
         } catch { protocolFailure() }
     }
@@ -456,7 +507,7 @@ final class BLECentralManager: NSObject, ObservableObject {
     func copyReceived() {
         guard canShare, hasReceivedItem else { return }
         delivery = writeRemoteClipboard(text: receivedText, image: receivedImage)
-            ? "받은 내용을 Mac 클립보드에 복사했습니다. ⌘V로 붙여넣으세요." : "클립보드에 복사하지 못했습니다. 다시 눌러 주세요."
+            ? "복사했어요. ⌘V로 붙여넣으세요." : "복사하지 못했어요. 다시 눌러 주세요."
     }
     private func receivePhone(kind: LanProtocol.Kind, bytes: Data) async throws -> UInt8 {
         let image: ClipboardImage?, text: String?
@@ -480,8 +531,8 @@ final class BLECentralManager: NSObject, ObservableObject {
         receivedText = text; receivedImage = image; received += 1
         let status: UInt8 = automaticReceive ? (writeRemoteClipboard(text: text, image: image) ? 1 : 3) : 0
         history.record(direction: .toMac, kind: image == nil ? .text : .image, payload: bytes)
-        delivery = status == 1 ? "Galaxy에서 받은 내용을 Mac에 자동 복사했습니다. ⌘V로 붙여넣으세요."
-            : status == 3 ? "수신했지만 자동 복사하지 못했습니다. ‘받은 내용 복사’를 눌러 주세요." : "Galaxy에서 수신했습니다. ‘받은 내용 복사’를 눌러 주세요."
+        delivery = status == 1 ? "Galaxy에서 받은 내용을 복사했어요. ⌘V로 붙여넣으세요."
+            : status == 3 ? "받았지만 자동으로 복사하지 못했어요. ‘받은 내용 복사’를 눌러 주세요." : "Galaxy에서 새 내용을 받았어요. ‘받은 내용 복사’를 눌러 주세요."
         return status
     }
     func copyHistory(_ id: UUID) {
@@ -495,7 +546,7 @@ final class BLECentralManager: NSObject, ObservableObject {
             // Cancel stale conversion/pending work so copying history never echoes automatically.
             self.clipboardPreparation?.cancel(); self.clipboardPreparation = nil
             self.clipboardForwarder.arm(changeCount: board.changeCount)
-            self.delivery = copied ? "기록을 복사했습니다. 원하는 앱에 붙여넣으세요." : "기록을 복사하지 못했습니다."
+            self.delivery = copied ? "복사했어요. 원하는 앱에 붙여넣으세요." : "기록을 복사하지 못했어요."
         }
     }
     func resendHistory(_ id: UUID) {
@@ -516,7 +567,8 @@ final class BLECentralManager: NSObject, ObservableObject {
                 try outbox.add(message, now: now, imageFrameLimit: limit)
             case .authenticated:
                 authenticated = true; phase = .ready; phaseDeadline = nil
-                status = "보안 연결됨 — 텍스트·이미지를 보낼 수 있습니다."
+                status = "Galaxy와 안전하게 연결됐어요."
+                completeQRPairing()
                 reconnect.authenticated()
                 if let id = selected?.identifier {
                     preferredPeer = id
@@ -532,9 +584,9 @@ final class BLECentralManager: NSObject, ObservableObject {
                 if let text = pendingHistoryText { history.record(direction: .toPhone, kind: .text, payload: Data(text.utf8)); pendingHistoryText = nil }
                 delivered += 1; progress = 1
                 let elapsed = max(0.001, now - (transferStarted ?? now))
-                delivery = String(format: "수신 앱에 전달 완료 · %d바이트 · %.1f초 · %.1f KiB/s", bytes, elapsed, Double(bytes) / 1024 / elapsed)
+                delivery = "Galaxy에 도착했어요 · \(sizeText(bytes)) · \(durationText(elapsed))"
                 transferStarted = nil
-                if autoForwardEnabled { autoForwardStatus = "전달 확인됨 — 다음 복사를 기다립니다." }
+                if autoForwardEnabled { autoForwardStatus = "잘 도착했어요. 다음에 복사하는 내용을 기다리고 있어요." }
             }
         }
         // Runs on every tick. Publishing an unchanged value would still redraw every observing view.
@@ -573,14 +625,14 @@ final class BLECentralManager: NSObject, ObservableObject {
         }
     }
     private func receive(_ data: Data) {
-        guard data.first == 2 else { failed("프로토콜 버전이 다릅니다. Mac과 S23 앱을 모두 업데이트해 주세요."); return }
+        guard data.first == 2 else { failed("두 앱의 버전이 맞지 않아요. Mac과 Galaxy 앱을 모두 업데이트해 주세요."); return }
         do {
             guard let session else { throw SecureProtocol.Failure.notReady }
             try process(session.receive(SecureProtocol.decode(data), now: now))
         } catch { protocolFailure() }
     }
     private func protocolFailure() {
-        failed(authenticated ? "보안 전송에 실패했습니다." : "기기 인증에 실패했습니다. 양쪽 연결 코드를 확인해 주세요.", authenticationFailure: !authenticated)
+        failed(authenticated ? "안전하게 주고받지 못해 연결을 끊었어요." : "내 Galaxy인지 확인하지 못했어요. 계속되면 QR로 다시 연결해 주세요.", authenticationFailure: !authenticated)
     }
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private func updateTransportStatus() {
@@ -593,24 +645,27 @@ final class BLECentralManager: NSObject, ObservableObject {
     }
     private func tick() {
         if reconnect.sleeping { return }
+        if offeredSecret != nil, now >= offerDeadline {
+            cancelQRPairing(reason: "QR을 쓸 수 있는 시간이 지났어요. ‘QR 코드 보기’를 다시 눌러 주세요."); return
+        }
         if phase == .waiting, reconnect.isDue(now: now) { beginAttempt(); return }
         if let deadline = phaseDeadline, now >= deadline {
             if phase == .scanning, !autoConnectionEnabled, !devices.isEmpty {
-                central?.stopScan(); phase = .choosing; phaseDeadline = nil; status = "검색 종료 — 기기를 선택해 연결해 주세요."
-            } else { failed(phase == .authenticating ? "기기 인증 시간이 초과되었습니다." : "BLE 준비 시간이 초과되었습니다.") }
+                central?.stopScan(); phase = .choosing; phaseDeadline = nil; status = "찾은 휴대폰 중에서 내 Galaxy를 골라 주세요."
+            } else { failed(phase == .authenticating ? "내 Galaxy인지 확인하는 데 너무 오래 걸렸어요." : phase == .scanning ? "근처에서 Galaxy를 찾지 못했어요. Galaxy 앱이 켜져 있는지 확인해 주세요." : "블루투스 연결 준비가 너무 오래 걸렸어요.") }
             return
         }
         if autoConnectionEnabled, phase == .scanning, now >= chooseAfter,
-           let id = candidates.choose(devices.map { ($0.id, $0.rssi) }, preferred: preferredPeer, now: now) {
+           let id = candidates.choose(devices.map { ($0.id, $0.rssi) }, preferred: offeredSecret == nil ? preferredPeer : nil, now: now) {
             connect(to: id)
         }
         if let item = inFlight, now - inFlightSince >= 10 || now - item.created >= 600 {
-            failed("GATT 쓰기 시간이 초과되었습니다."); return
+            failed("Galaxy의 응답이 너무 늦어 연결을 끊었어요(GATT 쓰기)."); return
         }
         if let since = backpressureSince, now - since >= 10 {
-            failed("BLE 전송 버퍼 대기 시간이 초과되었습니다."); return
+            failed("블루투스로 보내는 데 너무 오래 걸려 연결을 끊었어요(전송 버퍼)."); return
         }
-        if phase == .ready, selected?.state != .connected { failed("연결이 해제되었습니다."); return }
+        if phase == .ready, selected?.state != .connected { failed("연결이 끊겼어요."); return }
         do { if let session { try process(session.poll(now: now)) } } catch { protocolFailure() }
         pollClipboard()
     }
@@ -623,80 +678,81 @@ extension BLECentralManager: @preconcurrency CBCentralManagerDelegate {
         guard central === self.central else { return }
         switch central.state {
         case .poweredOn:
+            if !radioNotice.isEmpty { radioNotice = "" }
             if phase == .bluetooth {
-                phase = .scanning; phaseDeadline = now + 15; chooseAfter = now + 2; status = "검색 중 — S23에서 서버를 시작해 주세요."
+                phase = .scanning; phaseDeadline = now + 15; chooseAfter = now + 2; status = "근처에서 Galaxy를 찾고 있어요. Galaxy 앱이 켜져 있어야 해요."
                 central.scanForPeripherals(withServices: [CBUUID(string: BleProtocol.service)], options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
             } else if phase == .waiting, autoConnectionEnabled, !reconnect.sleeping {
                 reconnect.requestNow(now: now)
             }
-        case .unauthorized: waitForRadio("시스템 설정 → 개인정보 보호 및 보안 → Bluetooth에서 권한을 허용해 주세요.")
-        case .poweredOff: waitForRadio("Bluetooth가 꺼져 있습니다. 켜지면 자동 연결합니다.")
-        case .unsupported: waitForRadio("이 Mac은 BLE를 지원하지 않습니다.")
-        case .resetting: waitForRadio("Bluetooth 재설정 중 — 준비되면 자동 연결합니다.")
+        case .unauthorized: waitForRadio("시스템 설정 → 개인정보 보호 및 보안 → 블루투스에서 ClipboardBridge를 허용해 주세요.")
+        case .poweredOff: waitForRadio("Mac의 블루투스가 꺼져 있어요. 켜면 자동으로 연결할게요.")
+        case .unsupported: waitForRadio("이 Mac은 저전력 블루투스를 지원하지 않아 연결할 수 없어요.")
+        case .resetting: waitForRadio("블루투스가 다시 켜지고 있어요. 준비되면 자동으로 연결할게요.")
         case .unknown: break
-        @unknown default: failed("Bluetooth 상태를 확인할 수 없습니다.")
+        @unknown default: failed("블루투스 상태를 확인하지 못했어요.")
         }
     }
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard central === self.central, phase == .scanning, advertisementData[CBAdvertisementDataIsConnectable] as? Bool != false else { return }
         guard peripherals.count < 32 || peripherals[peripheral.identifier] != nil else { return }
         peripherals[peripheral.identifier] = peripheral
-        let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? "S23 후보 · \(peripheral.identifier.uuidString.prefix(8))"
+        let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? "Galaxy (\(peripheral.identifier.uuidString.prefix(4)))"
         let device = DiscoveredPhone(id: peripheral.identifier, name: name, rssi: RSSI.intValue)
         if let index = devices.firstIndex(where: { $0.id == device.id }) { devices[index] = device } else { devices.append(device) }
     }
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard central === self.central, peripheral === selected, phase == .connecting else { return }
-        phase = .discovering; phaseDeadline = now + 15; status = "서비스와 특성 확인 중"
+        phase = .discovering; phaseDeadline = now + 15; status = "Galaxy의 ClipboardBridge를 확인하고 있어요."
         peripheral.discoverServices([CBUUID(string: BleProtocol.service)])
     }
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        guard central === self.central, peripheral === selected else { return }; failed("연결 실패 — S23 서버를 확인해 주세요.")
+        guard central === self.central, peripheral === selected else { return }; failed("Galaxy에 연결하지 못했어요. Galaxy 앱이 켜져 있는지 확인해 주세요.")
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        guard central === self.central, peripheral === selected else { return }; failed("연결이 해제되었습니다.")
+        guard central === self.central, peripheral === selected else { return }; failed("연결이 끊겼어요.")
     }
 }
 
 extension BLECentralManager: @preconcurrency CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard peripheral === selected, phase == .discovering else { return }
-        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == CBUUID(string: BleProtocol.service) }) else { failed("ClipboardBridge 서비스를 찾지 못했습니다."); return }
+        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == CBUUID(string: BleProtocol.service) }) else { failed("Galaxy에서 ClipboardBridge를 찾지 못했어요(GATT 서비스)."); return }
         peripheral.discoverCharacteristics([CBUUID(string: BleProtocol.rx), CBUUID(string: BleProtocol.tx)], for: service)
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard peripheral === selected, phase == .discovering, service.uuid == CBUUID(string: BleProtocol.service) else { return }
-        guard error == nil, let secret,
+        guard error == nil, let secret = offeredSecret ?? secret,
               let rx = service.characteristics?.first(where: { $0.uuid == CBUUID(string: BleProtocol.rx) }), rx.properties.contains(.write),
-              let tx = service.characteristics?.first(where: { $0.uuid == CBUUID(string: BleProtocol.tx) }), tx.properties.contains(.notify) else { failed("호환되는 특성 또는 연결 코드를 찾지 못했습니다."); return }
+              let tx = service.characteristics?.first(where: { $0.uuid == CBUUID(string: BleProtocol.tx) }), tx.properties.contains(.notify) else { failed("Galaxy 앱과 맞지 않아요. 두 앱을 모두 업데이트해 주세요(GATT 특성)."); return }
         self.rx = rx; self.tx = tx
         do { let session = try SecureSession(secret: secret, role: .mac); self.session = session; try process(session.start()) }
         catch { protocolFailure(); return }
-        status = "보안 연결 준비 중"; peripheral.setNotifyValue(true, for: tx)
+        status = "안전한 연결을 준비하고 있어요."; peripheral.setNotifyValue(true, for: tx)
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral === selected, matches(characteristic, expected: tx) else { return }
-        guard error == nil, characteristic.isNotifying else { failed("알림 구독 실패 또는 해제됨"); return }
+        guard error == nil, characteristic.isNotifying else { failed("Galaxy의 소식을 받을 수 없어 연결을 끊었어요(알림 구독)."); return }
         guard !ready else { return }
-        ready = true; phase = .authenticating; phaseDeadline = now + 30; status = "연결 코드로 기기 인증 중"
+        ready = true; phase = .authenticating; phaseDeadline = now + 30; status = "내 Galaxy가 맞는지 확인하고 있어요."
         do { try pump() } catch { protocolFailure() }
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral === selected, matches(characteristic, expected: tx) else { return }
         notificationCount += 1; updateTransportStatus()
-        guard error == nil, let data = characteristic.value else { failed("알림 수신 실패"); return }; receive(data)
+        guard error == nil, let data = characteristic.value else { failed("Galaxy에서 온 내용을 받지 못했어요(알림)."); return }; receive(data)
     }
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral === selected, matches(characteristic, expected: rx), let item = inFlight else { return }
         inFlight = nil; writeCompletions += 1; updateTransportStatus()
-        guard error == nil else { failed("GATT 쓰기 실패 — 양쪽 앱 버전과 연결 상태를 확인해 주세요."); return }
+        guard error == nil else { failed("Galaxy로 보내지 못했어요(GATT 쓰기)."); return }
         writeWindow.responseCompleted()
         if item.final { session?.transportCompleted(id: item.id, now: now) }
         do { try pump() } catch { protocolFailure() }
     }
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
         guard peripheral === selected, invalidatedServices.contains(where: { $0.uuid == CBUUID(string: BleProtocol.service) }) else { return }
-        failed("기기의 GATT 서비스가 변경되었습니다. 다시 연결해 주세요.")
+        failed("Galaxy 앱이 다시 시작돼 연결이 끊겼어요.")
     }
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
         guard peripheral === selected else { return }

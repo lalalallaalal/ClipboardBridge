@@ -51,7 +51,7 @@ class BleReceiverService : Service() {
             if (state == BluetoothAdapter.STATE_ON && !ble.state.active && ble.state.failure == ReceiverFailure.WAIT_FOR_BLUETOOTH) {
                 recovery.bluetoothReady(SystemClock.elapsedRealtime()); scheduleRetry()
             } else if (state == BluetoothAdapter.STATE_TURNING_OFF || state == BluetoothAdapter.STATE_OFF) {
-                ble.stop("Bluetooth가 꺼졌습니다. 켜지면 수신을 재개합니다.", ReceiverFailure.WAIT_FOR_BLUETOOTH)
+                ble.stop("블루투스가 꺼졌어요. 켜면 다시 연결할게요.", ReceiverFailure.WAIT_FOR_BLUETOOTH)
             }
         }
     }
@@ -109,7 +109,7 @@ class BleReceiverService : Service() {
             if (!ble.state.active && ble.state.failure == ReceiverFailure.NONE) { preferences.pause(); stopSelf() }
         } catch (_: RuntimeException) {
             preferences.pause()
-            ble.stop("백그라운드 수신을 시작하지 못했습니다. 권한과 Bluetooth를 확인한 뒤 앱에서 다시 시작해 주세요.")
+            ble.stop("연결을 시작하지 못했어요. 권한과 블루투스를 확인한 뒤 ‘연결 시작’을 눌러 주세요.")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -122,7 +122,7 @@ class BleReceiverService : Service() {
         ble.onStateChanged = null
         main.removeCallbacksAndMessages(null)
         unregisterReceiver(adapterReceiver)
-        if (ble.state.active) ble.stop("백그라운드 수신 중지됨 — 앱에서 다시 시작할 수 있습니다.")
+        if (ble.state.active) ble.stop("연결을 껐어요. ‘연결 시작’을 누르면 다시 연결돼요.")
         ble.setReceiverRunning(false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -137,12 +137,12 @@ class BleReceiverService : Service() {
     private fun attemptRecovery() {
         if (!recovery.enabled || ble.state.active) return
         recovery.consumed()
-        if (!ble.hasPermissions()) { ble.stop("근처 기기 권한을 허용한 뒤 수신을 다시 시작해 주세요."); return }
+        if (!ble.hasPermissions()) { ble.stop("‘근처 기기’ 권한을 허용한 뒤 ‘연결 시작’을 눌러 주세요."); return }
         startRadio()
     }
     private fun startRadio() {
         if (!ble.isBluetoothEnabled()) {
-            ble.stop("Bluetooth가 꺼졌습니다. 켜지면 수신을 재개합니다.", ReceiverFailure.WAIT_FOR_BLUETOOTH)
+            ble.stop("블루투스가 꺼졌어요. 켜면 다시 연결할게요.", ReceiverFailure.WAIT_FOR_BLUETOOTH)
             return
         }
         ble.start()
@@ -155,14 +155,14 @@ class BleReceiverService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_bridge_notification)
             .setContentTitle("ClipboardBridge")
-            .setContentText("백그라운드 수신 켜짐 · 앱에서 연결 상태 확인")
+            .setContentText("Mac과 주고받을 준비가 돼 있어요.")
             .setContentIntent(open)
             .setOngoing(true).setOnlyAlertOnce(true)
             .setSilent(true).setPriority(NotificationCompat.PRIORITY_LOW)
             .setShowWhen(false).setLocalOnly(true).setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .addAction(0, "수신 중지", stop)
+            .addAction(0, "연결 끄기", stop)
             .build()
     }
     companion object {
@@ -173,8 +173,8 @@ class BleReceiverService : Service() {
         private const val STOP = "com.lala.clipboardbridge.STOP_RECEIVER"
         fun createNotificationChannel(context: Context) {
             context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "클립보드 백그라운드 수신", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "소리·진동 없이 수신 실행과 중지 버튼만 표시합니다."
+                NotificationChannel(CHANNEL, "연결 유지", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "연결을 유지하는 동안 소리와 진동 없이 표시돼요."
                     setSound(null, null); enableVibration(false); enableLights(false); setShowBadge(false)
                 })
         }
@@ -197,7 +197,7 @@ class BleReceiverService : Service() {
             app.ble.loadPairing()
             if (!app.ble.state.hasPairing || !app.ble.hasPermissions()) return
             try { ContextCompat.startForegroundService(context, Intent(context, BleReceiverService::class.java).setAction(RESUME)) }
-            catch (_: RuntimeException) { app.ble.showMessage("자동 수신 재개가 제한됐습니다. 앱에서 수신을 시작해 주세요.") }
+            catch (_: RuntimeException) { app.ble.showMessage("자동으로 다시 연결하지 못했어요. ‘연결 시작’을 눌러 주세요.") }
         }
     }
 }

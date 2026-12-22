@@ -1,5 +1,28 @@
 # ClipboardBridge architecture — encrypted clipboard sharing
 
+## QR pairing — 2026-12-22
+
+Pairing now starts on the Mac: it creates the 16-byte secret, shows it as a QR and
+the phone scans it. Only who creates the secret changed. The secret format, BLE
+authentication, LAN offer and TLS rules are unchanged, so older versions still connect.
+
+- QR text is `CLIPBOARDBRIDGE1:` + 32 uppercase hex digits, deliberately not a URL.
+  Galaxy accepts exactly this form and rejects any other QR.
+- Mac keeps the offered secret in memory and stores it in Keychain only after a phone
+  has authenticated with it. Cancelling, 180 s, sleep or closing the window drops it
+  and resumes the previous pairing.
+- While offering, Mac tries every nearby phone in turn with short retries (5/10/15 s),
+  because a phone answers with its old secret until it has scanned.
+- Galaxy scans with Google Play services' code scanner, so the app has no camera
+  permission. A running receiver switches to the new secret in place.
+- Manual entry of a code made on the Galaxy remains as the fallback.
+
+## Private clipboard items — 2026-12-22
+
+Automatic Mac → Galaxy sending skips items marked `org.nspasteboard.ConcealedType` or
+`org.nspasteboard.TransientType`. The mark is checked after the debounce because some
+apps add it after the text. An explicit send is not blocked.
+
 ## JPEG photo transport — 2026-12-03
 
 Photos were slow because they were converted to PNG (5–7 MiB, about 2 s on the

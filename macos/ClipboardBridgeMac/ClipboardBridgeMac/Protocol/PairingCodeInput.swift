@@ -11,10 +11,10 @@ struct PairingCodeInput {
         invalidPosition = characters.firstIndex(where: { !$0.isASCII || !$0.isHexDigit }).map { $0 + 1 }
     }
     var message: String {
-        if let invalidPosition { return "공백·하이픈을 제외한 \(invalidPosition)번째 문자를 확인하세요. 숫자 0–9와 영문 A–F만 사용할 수 있습니다." }
-        if count == 0 { return "S23에서 표시한 코드를 입력하세요. 공백과 하이픈은 있어도 됩니다." }
-        if count < 32 { return "\(32 - count)자 더 입력하면 됩니다." }
-        if count > 32 { return "\(count - 32)자가 많습니다. 32자리인지 확인하세요." }
-        return "입력 형식이 맞습니다. 저장 후 상대 기기와 인증합니다."
+        if let invalidPosition { return "\(invalidPosition)번째 글자를 확인해 주세요. 숫자와 영문 A–F만 쓸 수 있어요." }
+        if count == 0 { return "Galaxy에 표시된 코드를 입력해 주세요. 띄어쓰기와 하이픈은 있어도 돼요." }
+        if count < 32 { return "\(32 - count)자를 더 입력해 주세요." }
+        if count > 32 { return "\(count - 32)자가 더 들어갔어요. 32자리인지 확인해 주세요." }
+        return "다 입력했어요. 저장하면 Galaxy와 연결을 시작해요."
     }
 }

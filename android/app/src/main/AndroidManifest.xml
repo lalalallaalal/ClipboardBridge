@@ -27,6 +27,8 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.ClipboardBridge">
+        <!-- Google Play installs the QR scanner with the app instead of at the first scan. -->
+        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.clipboard-images"
             android:exported="false" android:grantUriPermissions="true">

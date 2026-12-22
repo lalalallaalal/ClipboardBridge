@@ -16,7 +16,7 @@ final class LanClient {
     /// The phone advertised JPEG support in the offer this connection was made from.
     var acceptsJPEG: Bool { ready && offer?.supportsJPEG == true }
     private(set) var sending = false
-    private(set) var status = "LAN 연결 대기"
+    private(set) var status = "고속 연결을 기다리고 있어요."
     private(set) var progress: Double = 0
     private(set) var diagnostic = ""
     var onPhonePayload: ((LanProtocol.Kind, Data) async throws -> UInt8)?
@@ -37,7 +37,7 @@ final class LanClient {
     func connect(_ offer: LanOffer) {
         // BLE database changes do not interrupt an already authenticated TLS channel.
         if ready || (connection != nil && self.offer == offer) { return }
-        stop(reason: "LAN 보안 연결 준비 중")
+        stop(reason: "고속 연결을 준비하고 있어요.")
         self.offer = offer
         let attempt = epoch
         let tls = NWProtocolTLS.Options()
@@ -66,27 +66,27 @@ final class LanClient {
                     self.diagnostic = self.code(error)
                     // A previously usable path must not stay sendable while the OS waits for a network.
                     if self.ready {
-                        self.stop(reason: "네트워크 변경 — 새 보안 연결을 기다립니다.")
+                        self.stop(reason: "네트워크가 바뀌었어요. 다시 연결되기를 기다리고 있어요.")
                         return
                     }
-                    if case .tls = error { self.status = "LAN TLS 인증 대기 — 연결 진단을 확인해 주세요." }
-                    else { self.status = "LAN 접근 대기 — 로컬 네트워크 권한과 같은 공유기 연결을 확인해 주세요." }
+                    if case .tls = error { self.status = "고속 연결에서 내 Galaxy인지 확인하지 못했어요(TLS)." }
+                    else { self.status = "고속 연결을 할 수 없어요. Galaxy와 같은 네트워크인지, 시스템 설정에서 로컬 네트워크를 허용했는지 확인해 주세요." }
                     self.onChange?()
-                case .failed(let error): self.diagnostic = self.code(error); self.stop(reason: "LAN 연결 실패 — 네트워크·권한을 확인하고 다시 연결해 주세요.")
+                case .failed(let error): self.diagnostic = self.code(error); self.stop(reason: "고속 연결에 실패했어요. 네트워크와 로컬 네트워크 권한을 확인해 주세요.")
                 default: break
                 }
             }
         }
-        status = "LAN 보안 연결 중"; onChange?()
+        status = "고속 연결하고 있어요."; onChange?()
         channel.start(queue: .main)
         setDeadline(seconds: 30, attempt: attempt)
     }
     func retry() {
         guard let offer else { return }
-        stop(reason: "LAN 재연결 중")
+        stop(reason: "고속 연결을 다시 시도하고 있어요.")
         connect(offer)
     }
-    func stop(reason: String = "LAN 연결 중지됨", forgetOffer: Bool = false) {
+    func stop(reason: String = "고속 연결이 꺼져 있어요.", forgetOffer: Bool = false) {
         if forgetOffer { offer = nil }
         epoch += 1
         timeout?.cancel(); timeout = nil; heartbeat?.cancel(); heartbeat = nil
@@ -105,7 +105,7 @@ final class LanClient {
               (try? LanProtocol.Header(kind: kind, id: nextID, length: bytes.count)) != nil else { return false }
         let id = nextID; nextID += 1
         pending = Pending(id: id, digest: SecureProtocol.hash(bytes), started: now, completion: completion)
-        sending = true; progress = 0; status = "LAN 데이터 전송 중"; onChange?()
+        sending = true; progress = 0; status = "고속 연결로 보내고 있어요."; onChange?()
         write(kind: kind, id: id, bytes: bytes, attempt: epoch)
         setDeadline(seconds: 30, attempt: epoch)
         return true
@@ -116,11 +116,11 @@ final class LanClient {
             connection?.send(content: frame, completion: .contentProcessed { [weak self] error in
                 MainActor.assumeIsolated {
                     guard let self, self.epoch == attempt else { return }
-                    if error != nil { self.stop(reason: "LAN 전송 실패 — 다시 복사해 주세요.") }
+                    if error != nil { self.stop(reason: "보내지 못했어요. 다시 복사해 주세요.") }
                     else if self.sending { self.progress = 0.8; self.onChange?() }
                 }
             })
-        } catch { stop(reason: "LAN 메시지 형식이 올바르지 않습니다.") }
+        } catch { stop(reason: "고속 연결에 문제가 생겼어요(메시지 형식).") }
     }
     private func receiveHeader(_ attempt: Int) {
         connection?.receive(minimumIncompleteLength: 13, maximumLength: 13) { [weak self] bytes, _, _, error in
@@ -141,11 +141,11 @@ final class LanClient {
                                 do {
                                     guard error == nil, let body, body.count == header.length else { throw SecureProtocol.Failure.invalid }
                                     try self.received(header, body: body, attempt: attempt)
-                                } catch { self.stop(reason: "LAN 전달 확인 검증에 실패했습니다.") }
+                                } catch { self.stop(reason: "고속 연결에 문제가 생겼어요(전달 확인).") }
                             }
                         }
                     }
-                } catch { self.stop(reason: "LAN 연결 종료 — 자동 재연결을 기다립니다.") }
+                } catch { self.stop(reason: "고속 연결이 끊겼어요. 자동으로 다시 연결할게요.") }
             }
         }
     }
@@ -153,12 +153,12 @@ final class LanClient {
         lastResponse = now
         switch header.kind {
         case .welcome:
-            timeout?.cancel(); ready = true; diagnostic = ""; status = "LAN 보안 연결됨"; onChange?()
+            timeout?.cancel(); ready = true; diagnostic = ""; status = "고속 연결됐어요."; onChange?()
             heartbeat = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(25)) } catch { return }
                     guard let self, self.epoch == attempt, self.ready else { return }
-                    if self.now - self.lastResponse > 90 { self.stop(reason: "LAN 응답 시간이 초과되었습니다."); return }
+                    if self.now - self.lastResponse > 90 { self.stop(reason: "Galaxy의 응답이 없어 고속 연결을 끊었어요."); return }
                     self.write(kind: .ping, id: 0, bytes: Data(), attempt: attempt)
                 }
             }
@@ -174,7 +174,7 @@ final class LanClient {
                     self.receiveHeader(attempt)
                 } catch {
                     guard let self, self.epoch == attempt else { return }
-                    self.stop(reason: "받은 내용을 검증하지 못했습니다. 다시 공유해 주세요.")
+                    self.stop(reason: "받은 내용이 올바르지 않아 버렸어요. Galaxy에서 다시 보내 주세요.")
                 }
             }
             return
@@ -182,7 +182,7 @@ final class LanClient {
         case .receipt:
             guard let item = pending, item.id == header.id else { throw SecureProtocol.Failure.invalid }
             let copyStatus = try LanProtocol.receipt(body, digest: item.digest)
-            pending = nil; timeout?.cancel(); sending = false; progress = 1; status = "LAN 보안 연결됨"
+            pending = nil; timeout?.cancel(); sending = false; progress = 1; status = "고속 연결됐어요."
             item.completion(.success(Delivery(seconds: now - item.started, copyStatus: copyStatus)))
             onChange?()
         default: throw SecureProtocol.Failure.invalid
@@ -202,7 +202,7 @@ final class LanClient {
         timeout = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             guard let self, self.epoch == attempt else { return }
-            self.stop(reason: "LAN 시간이 초과되었습니다. 네트워크·권한을 확인해 주세요.")
+            self.stop(reason: "고속 연결이 너무 오래 걸려 멈췄어요. 네트워크를 확인해 주세요.")
         }
     }
 }

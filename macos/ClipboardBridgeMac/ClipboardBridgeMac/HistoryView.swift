@@ -18,9 +18,9 @@ struct HistoryView: View {
                 Button("새로고침", action: history.refresh)
                 Button("전체 삭제", role: .destructive) { confirmClear = true }
             }
-            DisclosureGroup("기록 보관 설정") {
+            DisclosureGroup("기록 설정") {
                 Toggle("공유 기록 보관", isOn: Binding(get: { history.enabled }, set: history.setEnabled))
-                Text("최근 7일 · 최대 100개 · 128 MiB. 실제 공유한 항목만 이 기기에 암호화해 저장합니다.")
+                Text("최근 7일, 100개까지(전체 128MB) 보관해요. 이 앱으로 주고받은 내용만 이 Mac에 암호화해서 저장해요.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(history.status).font(.caption).foregroundStyle(.secondary)
@@ -29,8 +29,8 @@ struct HistoryView: View {
                 Spacer()
                 VStack(spacing: 12) {
                     Image(systemName: "clock.arrow.circlepath").font(.system(size: 36)).foregroundStyle(BridgeStyle.mint)
-                    Text("함께 나눈 내용이 여기에 쌓여요.").font(.headline)
-                    Text("공유한 텍스트와 이미지를 시간순으로 다시 찾을 수 있습니다.").foregroundStyle(.secondary)
+                    Text("아직 기록이 없어요.").font(.headline)
+                    Text("Galaxy와 주고받은 텍스트와 이미지가 여기에 쌓여요.").foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity)
                 Spacer()
             } else {
@@ -45,7 +45,7 @@ struct HistoryView: View {
                                             Text(row.date, style: .time).monospacedDigit()
                                             Text(row.direction == .toPhone ? "Mac → Galaxy" : "Galaxy → Mac")
                                             Spacer()
-                                            Text(row.kind == .image ? "이미지 · \(row.bytes)바이트" : "텍스트 · \(row.bytes)바이트")
+                                            Text(row.kind == .image ? "이미지 · \(sizeText(row.bytes))" : "텍스트 · \(sizeText(row.bytes))")
                                         }.font(.caption).foregroundStyle(.secondary)
                                         if row.kind == .image {
                                             if let data = row.thumbnail, let image = HistoryThumbnails.image(for: row.id, data: data) {
@@ -84,7 +84,7 @@ struct HistoryView: View {
         .alert("이 Mac의 공유 기록을 모두 삭제할까요?", isPresented: $confirmClear) {
             Button("취소", role: .cancel) { }
             Button("전체 삭제", role: .destructive, action: history.clear)
-        } message: { Text("이 기기의 기록만 삭제합니다. 상대 기기의 기록과 현재 클립보드는 유지됩니다.") }
+        } message: { Text("삭제하면 되돌릴 수 없어요. Galaxy에 있는 기록은 그대로 남아요.") }
     }
     private func dayLabel(_ day: Date) -> String {
         if Calendar.current.isDateInToday(day) { return "오늘" }
@@ -196,7 +196,7 @@ private struct HistoryImagePreview: View {
                     }
                     Button("저장", systemImage: "square.and.arrow.down") {
                         HistoryImageExport.run(id, from: history) { saved in
-                            saveNote = saved ? "저장했습니다." : "저장하지 못했습니다."
+                            saveNote = saved ? "저장했어요." : "저장하지 못했어요."
                         }
                     }
                     .help("이미지를 파일로 저장")
@@ -211,8 +211,8 @@ private struct HistoryImagePreview: View {
                     photo(image, in: geometry.size)
                 } else {
                     Group {
-                        if failed { Text("이미지를 열 수 없습니다. 기록이 만료됐거나 삭제되었을 수 있어요.") }
-                        else { ProgressView("이미지 여는 중…") }
+                        if failed { Text("이미지를 열 수 없어요. 보관 기간이 지났거나 삭제됐을 수 있어요.") }
+                        else { ProgressView("이미지를 여는 중…") }
                     }
                     .foregroundStyle(.white)
                     .padding()

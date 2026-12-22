@@ -21,9 +21,11 @@ android {
 
     buildTypes {
         release {
+            // Installs over the personal debug builds without losing data. Use a real upload key before distributing.
+            signingConfig = signingConfigs.getByName("debug")
             optimization {
+                // Whole app: limiting this to library packages split package-private Kotlin classes and crashed at launch.
                 enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
         }
     }
@@ -45,6 +47,10 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.google.code.scanner)
+    constraints {
+        implementation(libs.androidx.fragment) { because("The scanner pulls in 1.0, which breaks activity result requests") }
+    }
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

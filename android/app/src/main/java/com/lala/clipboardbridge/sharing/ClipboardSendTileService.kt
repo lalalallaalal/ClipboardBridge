@@ -16,8 +16,8 @@ class ClipboardSendTileService : TileService() {
         qsTile?.apply {
             state = if (connection.lanConnected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             label = "Mac으로 보내기"
-            subtitle = if ((application as ClipboardBridgeApplication).ble.state.lanConnected) "고속 연결됨" else "눌러서 연결·전송"
-            contentDescription = "현재 클립보드를 Mac으로 보내기"
+            subtitle = if ((application as ClipboardBridgeApplication).ble.state.lanConnected) "고속 연결됨" else "눌러서 보내기"
+            contentDescription = "복사한 내용을 Mac으로 보내기"
             updateTile()
         }
     }

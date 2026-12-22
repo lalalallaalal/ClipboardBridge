@@ -130,7 +130,7 @@ class LanServer(private val context: Context,
                     .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                     .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET).build(), networkCallback)
                 registered = true
-            } catch (_: RuntimeException) { stateChanged(false, "LAN 네트워크 상태를 확인하지 못했습니다.") }
+            } catch (_: RuntimeException) { stateChanged(false, "네트워크 상태를 확인하지 못했어요.") }
             main.post(renew)
         } else refresh()
     }
@@ -138,7 +138,7 @@ class LanServer(private val context: Context,
         running = false; main.removeCallbacks(renew)
         if (registered) { network.unregisterNetworkCallback(networkCallback); registered = false }
         closeTransport()
-        stateChanged(false, "LAN 수신 중지됨")
+        stateChanged(false, "고속 연결이 꺼져 있어요.")
     }
     private fun closeTransport() {
         failPhone(); reverseSocket = null
@@ -151,7 +151,7 @@ class LanServer(private val context: Context,
         if (!running) return
         if (!hasPermission()) {
             if (bound != null) closeTransport()
-            stateChanged(false, "LAN 권한이 필요합니다. 앱에서 로컬 네트워크 접근을 허용해 주세요.")
+            stateChanged(false, "고속 연결을 쓰려면 설정에서 ‘고속 연결 권한 허용’을 눌러 주세요.")
             return
         }
         val candidate = network.allNetworks.asSequence().filter { n ->
@@ -161,10 +161,10 @@ class LanServer(private val context: Context,
             ?.let { n to it } }.firstOrNull()
         if (candidate != null && candidate == bound) return
         closeTransport()
-        if (candidate == null) { stateChanged(false, "LAN 대기 — 같은 공유기의 Wi-Fi 또는 유선랜에 연결해 주세요."); return }
+        if (candidate == null) { stateChanged(false, "고속 연결을 쓰려면 Mac과 같은 Wi-Fi에 연결해 주세요."); return }
         bound = candidate
         val attempt = epoch
-        stateChanged(false, "LAN 보안 서버 준비 중")
+        stateChanged(false, "고속 연결을 준비하고 있어요.")
         worker.execute {
             var host: SSLServerSocket? = null
             try {
@@ -181,7 +181,7 @@ class LanServer(private val context: Context,
                 main.post {
                     if (attempt == epoch && running) {
                         endpoint = Triple(candidate.second.address, port, fingerprint)
-                        stateChanged(false, "LAN 연결 대기 — BLE 인증 후 자동 연결합니다.")
+                        stateChanged(false, "고속 연결을 기다리고 있어요. 블루투스로 Mac을 확인하면 자동으로 연결돼요.")
                         publishOffer()
                     }
                 }
@@ -202,7 +202,7 @@ class LanServer(private val context: Context,
                             if (attempt == epoch && running) {
                                 if (wasAuthenticated) permit = null
                                 if (reverseSocket === client) { failPhone(); reverseSocket = null }
-                                stateChanged(false, "LAN 재연결 대기")
+                                stateChanged(false, "고속 연결이 끊겼어요. 자동으로 다시 연결할게요.")
                                 publishOffer()
                             }
                         }
@@ -213,7 +213,7 @@ class LanServer(private val context: Context,
                     if (attempt == epoch && running) {
                         bound = null; endpoint = null; permit = null
                         offerChanged(null)
-                        stateChanged(false, "LAN 서버를 열지 못했습니다. 네트워크와 권한을 확인해 주세요.")
+                        stateChanged(false, "고속 연결을 준비하지 못했어요. Wi-Fi와 권한을 확인해 주세요.")
                     }
                 }
             } finally { try { host?.close() } catch (_: IOException) { } }
@@ -243,7 +243,7 @@ class LanServer(private val context: Context,
         write(client, LanProtocol.WELCOME, 0)
         main.post { if (attempt == epoch && socket === client) {
             failPhone(); reverseSocket = client
-            offerChanged(null); stateChanged(true, "LAN 보안 연결됨")
+            offerChanged(null); stateChanged(true, "고속 연결됐어요.")
         } }
         protocolStage = "DATA"
         var nextId = 1L

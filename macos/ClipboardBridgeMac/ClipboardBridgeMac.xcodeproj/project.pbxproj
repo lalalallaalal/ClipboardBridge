@@ -168,7 +168,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -225,7 +225,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = macosx;
@@ -247,8 +247,8 @@
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSUIElement = YES;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "같은 공유기에 연결된 Galaxy와 클립보드 이미지·텍스트를 암호화해 빠르게 공유합니다. 유선랜과 Wi-Fi를 모두 지원합니다.";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Galaxy S23과 사용자가 선택한 클립보드 텍스트를 암호화해 주고받기 위해 Bluetooth를 사용합니다.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "같은 네트워크에 있는 내 Galaxy와 텍스트와 이미지를 빠르게 주고받는 데 로컬 네트워크를 사용해요. 내용은 암호화해서 보내요.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "가까이 있는 내 Galaxy를 찾아 안전하게 연결하고, 클립보드 내용을 주고받는 데 블루투스를 사용해요.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -281,8 +281,8 @@
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSUIElement = YES;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "같은 공유기에 연결된 Galaxy와 클립보드 이미지·텍스트를 암호화해 빠르게 공유합니다. 유선랜과 Wi-Fi를 모두 지원합니다.";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Galaxy S23과 사용자가 선택한 클립보드 텍스트를 암호화해 주고받기 위해 Bluetooth를 사용합니다.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "같은 네트워크에 있는 내 Galaxy와 텍스트와 이미지를 빠르게 주고받는 데 로컬 네트워크를 사용해요. 내용은 암호화해서 보내요.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "가까이 있는 내 Galaxy를 찾아 안전하게 연결하고, 클립보드 내용을 주고받는 데 블루투스를 사용해요.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

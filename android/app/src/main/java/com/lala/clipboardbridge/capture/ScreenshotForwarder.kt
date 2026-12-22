@@ -80,10 +80,10 @@ class ScreenshotForwarder(private val context: Context, private val ble: BlePeri
             val wasRunning = session != null
             stopSession()
             if (preferences.enabled || wasRunning) preferences.message(when {
-                !preferences.enabled -> "자동 보내기 꺼짐"
-                !allImages && folder == null -> "스크린샷 폴더를 선택해 주세요."
-                !unlocked -> "잠금을 풀면 새 이미지 감지를 재개합니다."
-                else -> "고속 연결 후 새로 저장되는 이미지부터 보냅니다."
+                !preferences.enabled -> "자동 보내기가 꺼져 있어요."
+                !allImages && folder == null -> "캡처 폴더를 선택해 주세요."
+                !unlocked -> "잠금을 풀면 새 이미지를 다시 확인할게요."
+                else -> "고속 연결되면 그때부터 새 이미지를 보내요."
             })
             return
         }
@@ -92,13 +92,13 @@ class ScreenshotForwarder(private val context: Context, private val ble: BlePeri
             stopSession()
             if ((!allImages && !ScreenshotPreferences.validFolder(folder!!)) || !preferences.hasReadGrant()) {
                 blocked = key
-                blockedReason = if (allImages) "사진 전체 읽기 권한이 필요합니다. 권한을 다시 허용해 주세요."
-                    else "폴더 접근이 필요합니다. 스크린샷 폴더를 다시 선택해 주세요."
+                blockedReason = if (allImages) "사진 권한이 필요해요. ‘모두 허용’으로 바꿔 주세요."
+                    else "캡처 폴더를 볼 수 없어요. 폴더를 다시 선택해 주세요."
                 preferences.message(blockedReason)
                 return
             }
             session = Session(epoch.incrementAndGet(), key, folder, allImages)
-            preferences.message("이전 이미지를 제외하고 새 이미지 감지를 준비합니다.")
+            preferences.message("새 이미지를 확인할 준비를 하고 있어요.")
             schedule(0)
         }
         flush()
@@ -140,7 +140,7 @@ class ScreenshotForwarder(private val context: Context, private val ble: BlePeri
                 if (remaining > 0) { main.postDelayed(this, remaining); return }
                 // Wait for this worker to exit before retrying: never queue overlapping scans.
                 attempt.cancel.cancel()
-                preferences.message("이미지 확인이 지연되고 있어요. 응답이 돌아오면 자동으로 다시 시도합니다.")
+                preferences.message("이미지 확인이 늦어지고 있어요. 자동으로 다시 시도할게요.")
             }
         }
         main.postDelayed(timeout, ImageScanDeadline.QUERY_MS)
@@ -159,18 +159,18 @@ class ScreenshotForwarder(private val context: Context, private val ble: BlePeri
                     if (scan.image != null) {
                         prepared = Prepared(current.epoch, scan.image, SystemClock.elapsedRealtime())
                         flush()
-                    } else if (scan.skipped) preferences.message("이번 이미지를 읽지 못했습니다. 지원하는 일반 이미지인지 확인하고 공유 메뉴로 보내 주세요.")
+                    } else if (scan.skipped) preferences.message("방금 이미지는 읽지 못해 보내지 않았어요. 필요하면 공유 메뉴로 보내 주세요.")
                     else if (prepared == null && !ble.state.phoneSending)
-                        preferences.message(if (current.allImages) "새로 저장되는 사진·이미지를 기다리고 있어요." else "새 캡처를 기다리고 있어요.")
+                        preferences.message(if (current.allImages) "새 이미지를 기다리고 있어요." else "새 캡처를 기다리고 있어요.")
                     schedule(if (current.changed) 80 else if (scan.settling) ScreenshotSelection.STABLE_MS else 1000)
                 }, onFailure = { error ->
                     if (error is SecurityException || error is IllegalArgumentException || error is Error) {
-                        fail(current, if (current.allImages) "사진 목록을 읽을 수 없거나 목록이 변경됐습니다. 접근 권한을 확인하고 자동 보내기를 다시 켜 주세요."
-                            else "폴더를 읽을 수 없습니다. 접근 권한과 파일 수를 확인하고 폴더를 다시 선택해 주세요.")
+                        fail(current, if (current.allImages) "사진을 확인할 수 없어 자동 보내기를 멈췄어요. 사진 권한을 확인하고 다시 켜 주세요."
+                            else "캡처 폴더를 읽을 수 없어 자동 보내기를 멈췄어요. 폴더를 다시 선택해 주세요.")
                     } else {
                         // Keep the same generation/dedup baseline, including photos saved during a retry.
                         current.recovery.failed(SystemClock.elapsedRealtime())
-                        preferences.message("이미지 확인이 지연됐어요. 잠시 후 자동으로 다시 시도합니다.")
+                        preferences.message("이미지 확인이 늦어졌어요. 잠시 뒤 자동으로 다시 시도할게요.")
                         schedule(0)
                     }
                 })
@@ -292,8 +292,8 @@ class ScreenshotForwarder(private val context: Context, private val ble: BlePeri
         }
         if (ble.state.waiting) return
         if (!preferences.hasReadGrant()) {
-            session?.let { fail(it, if (it.allImages) "사진 접근이 해제됐습니다. 사진 전체 읽기를 다시 허용해 주세요."
-                else "폴더 접근이 해제됐습니다. 스크린샷 폴더를 다시 선택해 주세요.") }
+            session?.let { fail(it, if (it.allImages) "사진 권한이 꺼졌어요. ‘모두 허용’으로 바꿔 주세요."
+                else "캡처 폴더 권한이 꺼졌어요. 폴더를 다시 선택해 주세요.") }
             return
         }
         if (!ble.state.receiverRunning || !ble.state.lanConnected || !preferences.enabled ||
@@ -301,8 +301,8 @@ class ScreenshotForwarder(private val context: Context, private val ble: BlePeri
         prepared = null // Clear before the sender's synchronous state callbacks.
         val sent = ble.state.sent
         ble.sendPhoneImage(pending.image)
-        preferences.message(if (ble.state.sent > sent) "새 이미지 전송을 요청했어요. 결과는 공유 화면에서 확인하세요."
-            else "전송 연결이 바뀌어 이번 이미지를 건너뛰었습니다.")
+        preferences.message(if (ble.state.sent > sent) "새 이미지를 보냈어요. 결과는 공유 탭에서 볼 수 있어요."
+            else "연결이 바뀌어 이번 이미지는 보내지 못했어요.")
     }
     private fun fail(current: Session, message: String) {
         if (session !== current) return

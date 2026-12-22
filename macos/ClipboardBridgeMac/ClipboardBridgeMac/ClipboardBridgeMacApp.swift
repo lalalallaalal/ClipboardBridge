@@ -37,17 +37,17 @@ private struct BridgeMenu: View {
     @ObservedObject var model: BridgeAppModel
     @ObservedObject var ble: BLECentralManager
     var body: some View {
-        Text(ble.lanReady ? "LAN 고속 연결됨" : ble.status)
+        Text(ble.lanReady ? "고속 연결됨" : ble.status)
         Divider()
-        Toggle("자동 연결", isOn: Binding(get: { ble.autoConnectionEnabled }, set: ble.setAutoConnection))
-        Toggle("Mac 자동 보내기", isOn: Binding(get: { ble.autoForwardEnabled }, set: ble.setAutoForward))
+        Toggle("Galaxy와 자동으로 연결", isOn: Binding(get: { ble.autoConnectionEnabled }, set: ble.setAutoConnection))
+        Toggle("복사하면 자동으로 보내기", isOn: Binding(get: { ble.autoForwardEnabled }, set: ble.setAutoForward))
         Button("지금 다시 연결", action: ble.retryNow)
-        Button("연결 일시 중지") { ble.stop() }
+        Button("연결 끄기") { ble.stop() }
         Divider()
-        Button("설정 열기", action: model.showSettings)
-        Toggle("로그인 시 실행", isOn: Binding(get: { model.launchAtLogin }, set: model.setLaunchAtLogin))
+        Button("ClipboardBridge 열기", action: model.showSettings)
+        Toggle("Mac을 켜면 자동으로 실행", isOn: Binding(get: { model.launchAtLogin }, set: model.setLaunchAtLogin))
             .disabled(model.loginBusy)
-        if model.loginNeedsApproval { Button("로그인 항목 허용 설정", action: model.openLoginSettings) }
+        if model.loginNeedsApproval { Button("시스템 설정에서 허용하기", action: model.openLoginSettings) }
         Divider()
         Button("종료") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }

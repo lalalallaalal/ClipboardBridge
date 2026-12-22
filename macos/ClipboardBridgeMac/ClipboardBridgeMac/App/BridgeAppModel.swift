@@ -10,7 +10,7 @@ final class BridgeAppModel: ObservableObject {
     @Published private(set) var launchAtLogin = false
     @Published private(set) var loginNeedsApproval = false
     @Published private(set) var loginBusy = false
-    @Published private(set) var loginStatus = "로그인 실행 상태 확인 중"
+    @Published private(set) var loginStatus = "자동 실행 설정을 확인하고 있어요."
     private var observers: [NSObjectProtocol] = []
     private var started = false
     private var settingsWindow: NSWindow?
@@ -55,11 +55,11 @@ final class BridgeAppModel: ObservableObject {
         launchAtLogin = status == .enabled
         loginNeedsApproval = status == .requiresApproval
         switch status {
-        case .enabled: loginStatus = "로그인 시 자동 실행 켜짐"
-        case .requiresApproval: loginStatus = "로그인 항목 설정에서 ClipboardBridge 실행을 허용해 주세요."
-        case .notRegistered: loginStatus = "로그인 시 자동 실행 꺼짐"
-        case .notFound: loginStatus = "설치된 앱의 로그인 항목을 찾지 못했습니다."
-        @unknown default: loginStatus = "로그인 항목 상태를 확인할 수 없습니다."
+        case .enabled: loginStatus = "Mac을 켜면 ClipboardBridge도 함께 켜져요."
+        case .requiresApproval: loginStatus = "시스템 설정의 로그인 항목에서 ClipboardBridge를 허용해 주세요."
+        case .notRegistered: loginStatus = "Mac을 켠 뒤 ClipboardBridge를 직접 열어야 해요."
+        case .notFound: loginStatus = "자동 실행을 설정하려면 앱을 응용 프로그램 폴더로 옮긴 뒤 다시 열어 주세요."
+        @unknown default: loginStatus = "자동 실행 설정을 확인하지 못했어요."
         }
     }
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -73,7 +73,7 @@ final class BridgeAppModel: ObservableObject {
                 refreshLoginStatus()
             } catch {
                 refreshLoginStatus()
-                if !loginNeedsApproval { loginStatus = "로그인 자동 실행을 설정하지 못했습니다. 로그인 항목 설정을 확인해 주세요." }
+                if !loginNeedsApproval { loginStatus = "자동 실행을 설정하지 못했어요. 시스템 설정의 로그인 항목을 확인해 주세요." }
             }
             loginBusy = false
         }

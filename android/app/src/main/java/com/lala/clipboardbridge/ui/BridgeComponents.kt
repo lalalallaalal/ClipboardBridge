@@ -1,6 +1,6 @@
 package com.lala.clipboardbridge.ui
 
-import androidx.compose.foundation.background
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.dp
 fun BridgeCard(content: @Composable ColumnScope.() -> Unit) {
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White)) {
-        Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+        Column(Modifier.animateContentSize().padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
     }
 }
 

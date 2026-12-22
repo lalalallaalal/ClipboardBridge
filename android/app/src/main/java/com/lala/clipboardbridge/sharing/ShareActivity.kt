@@ -22,6 +22,7 @@ import com.lala.clipboardbridge.MainActivity
 import com.lala.clipboardbridge.ble.BleReceiverService
 import com.lala.clipboardbridge.protocol.ClipboardImage
 import com.lala.clipboardbridge.protocol.SecureProtocol
+import com.lala.clipboardbridge.protocol.sizeText
 import com.lala.clipboardbridge.ui.theme.ClipboardBridgeTheme
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -48,7 +49,7 @@ open class ShareActivity : ComponentActivity() {
     private var image by mutableStateOf<ClipboardImage?>(null)
     private var preview by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
     private var loading by mutableStateOf(true)
-    private var message by mutableStateOf("공유한 항목을 준비하고 있습니다.")
+    private var message by mutableStateOf("보낼 내용을 준비하고 있어요.")
     private var submitted by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,11 +57,11 @@ open class ShareActivity : ComponentActivity() {
         ble.loadPairing()
         if (clipboardMode) {
             newSelection(automaticRequested = savedInstanceState == null)
-            message = "전송 화면이 열리면 현재 클립보드를 한 번 읽습니다."
+            message = "지금 복사해 둔 내용을 불러오고 있어요."
             if (savedInstanceState != null) {
                 clipboardRead = true; loading = false
                 submitted = savedInstanceState.getBoolean("submitted", false)
-                message = "화면이 다시 열렸습니다. 새로 읽으려면 ‘클립보드 다시 읽기’를 눌러 주세요."
+                message = "복사한 내용을 새로 불러오려면 ‘클립보드 다시 읽기’를 눌러 주세요."
             }
         } else prepare(intent, allowAutomatic = savedInstanceState == null)
         if (savedInstanceState != null) submitted = savedInstanceState.getBoolean("submitted", false)
@@ -71,7 +72,7 @@ open class ShareActivity : ComponentActivity() {
                 Scaffold { padding ->
                     Column(Modifier.padding(padding).padding(24.dp).fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Text("Mac으로 보내기", style = MaterialTheme.typography.headlineMedium)
-                        Text(if (clipboardMode) "빠른 보내기 · 현재 클립보드 한 항목" else "ClipboardBridge · 선택한 항목만 암호화해 전송합니다.")
+                        Text(if (clipboardMode) "지금 복사해 둔 내용을 Mac으로 보내요." else "선택한 내용만 암호화해서 보내요.")
                         Text(if (state.lanConnected) "고속 연결됨" else state.status)
                         Text(state.lanStatus, style = MaterialTheme.typography.bodySmall)
                         if (!clipboardMode) {
@@ -79,14 +80,14 @@ open class ShareActivity : ComponentActivity() {
                                 Switch(checked = sharing.immediate, onCheckedChange = sharing::updateImmediate)
                                 Text("공유하면 바로 보내기")
                             }
-                            Text("설정 변경은 다음에 공유하는 항목부터 적용합니다.", style = MaterialTheme.typography.bodySmall)
+                            Text("다음에 공유할 때부터 적용돼요.", style = MaterialTheme.typography.bodySmall)
                         }
                         if (loading) CircularProgressIndicator()
                         Text(message)
                         if (automaticStatus.isNotEmpty()) Text(automaticStatus, style = MaterialTheme.typography.bodySmall)
-                        if (automaticPending) OutlinedButton(onClick = { cancelAutomatic("자동 보내기를 취소했습니다. 직접 보내기는 사용할 수 있습니다.") }) { Text("자동 보내기 취소") }
+                        if (automaticPending) OutlinedButton(onClick = { cancelAutomatic("자동 보내기를 취소했어요. 직접 보낼 수는 있어요.") }) { Text("자동 보내기 취소") }
                         text?.let { Text(it.take(300), maxLines = 6) }
-                        preview?.let { Image(it, "선택한 공유 이미지", Modifier.sizeIn(maxWidth = 260.dp, maxHeight = 240.dp)) }
+                        preview?.let { Image(it, "보낼 이미지", Modifier.sizeIn(maxWidth = 260.dp, maxHeight = 240.dp)) }
                         val canSend = image != null && state.lanConnected || text != null && (state.lanConnected || state.authenticated)
                         Button(onClick = { send() }, enabled = canSend && !state.waiting && !submitted && !loading) { Text("Mac으로 보내기") }
                         if (state.waiting && submitted) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -99,10 +100,10 @@ open class ShareActivity : ComponentActivity() {
                             newSelection(true); readClipboard()
                         }, enabled = !state.waiting) { Text("클립보드 다시 읽기") }
                         if (!canSend && !loading) {
-                            Text("같은 공유기에 연결하고 Mac 앱을 실행해 주세요. 기존 연결 코드는 그대로 사용합니다.")
-                            OutlinedButton(onClick = { connect() }) { Text("연결 다시 준비") }
+                            Text("Mac과 같은 Wi-Fi에 연결하고 Mac에서 ClipboardBridge를 켜 주세요.")
+                            OutlinedButton(onClick = { connect() }) { Text("다시 연결") }
                         }
-                        TextButton(onClick = { startActivity(Intent(this@ShareActivity, MainActivity::class.java)) }) { Text("연결 설정 열기") }
+                        TextButton(onClick = { startActivity(Intent(this@ShareActivity, MainActivity::class.java)) }) { Text("ClipboardBridge 열기") }
                         TextButton(onClick = { finish() }) { Text("닫기") }
                     }
                 }
@@ -112,7 +113,7 @@ open class ShareActivity : ComponentActivity() {
     override fun onStart() { super.onStart(); visible = true; connect() }
     override fun onStop() {
         visible = false
-        if (automaticPending) cancelAutomatic("화면을 벗어나 자동 보내기를 취소했습니다. 직접 보내기는 사용할 수 있습니다.")
+        if (automaticPending) cancelAutomatic("화면을 벗어나서 자동 보내기를 취소했어요. 직접 보낼 수는 있어요.")
         super.onStop()
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -121,7 +122,7 @@ open class ShareActivity : ComponentActivity() {
             hadFocus = true
             if (clipboardMode && !clipboardRead && visible && unlocked()) readClipboard()
             maybeSendAutomatically()
-        } else if (hadFocus && automaticPending) cancelAutomatic("화면 전환으로 자동 보내기를 취소했습니다.")
+        } else if (hadFocus && automaticPending) cancelAutomatic("화면이 바뀌어 자동 보내기를 취소했어요.")
     }
     override fun onSaveInstanceState(outState: Bundle) { outState.putBoolean("submitted", submitted); super.onSaveInstanceState(outState) }
     override fun onNewIntent(intent: Intent) {
@@ -142,7 +143,7 @@ open class ShareActivity : ComponentActivity() {
         text = null; image = null; preview = null; submitted = false; loading = true; clipboardRead = false
         automatic = SendOncePolicy(automaticRequested, SystemClock.elapsedRealtime())
         automaticPending = automatic.pending
-        automaticStatus = if (automaticPending) "준비와 연결이 끝나면 한 번 자동으로 보냅니다. 최대 15초 기다립니다." else ""
+        automaticStatus = if (automaticPending) "연결되면 바로 보낼게요. 15초까지 기다려요." else ""
         val attempt = epoch
         val timeout = Runnable { if (attempt == epoch) maybeSendAutomatically() }
         deadline = timeout; main.postDelayed(timeout, 15000)
@@ -151,11 +152,11 @@ open class ShareActivity : ComponentActivity() {
         if (automatic.take(visible, focused, unlocked(), !loading && (image != null || text != null),
                 image != null && ble.state.lanConnected || text != null && (ble.state.lanConnected || ble.state.authenticated),
                 ble.state.waiting, SystemClock.elapsedRealtime())) {
-            automaticPending = false; automaticStatus = "선택한 항목을 자동으로 보냈습니다. 아래에서 결과를 확인하세요."
+            automaticPending = false; automaticStatus = "자동으로 보냈어요. 결과는 아래에서 볼 수 있어요."
             send()
         } else {
             automaticPending = automatic.pending
-            if (automatic.expired) automaticStatus = "자동 보내기 대기 시간이 지났습니다. 연결 후 직접 보내 주세요."
+            if (automatic.expired) automaticStatus = "15초 안에 연결되지 않았어요. 연결되면 직접 보내 주세요."
         }
     }
     private fun send() {
@@ -169,7 +170,7 @@ open class ShareActivity : ComponentActivity() {
         try {
             if (!visible || ble.state.receiverRunning || !ble.state.hasPairing || !ble.hasPermissions() || !ble.isBluetoothEnabled() || !ble.hasLanPermission()) return
             BleReceiverService.start(this)
-        } catch (_: RuntimeException) { message = "연결 설정에서 권한을 확인하고 수신을 시작해 주세요." }
+        } catch (_: RuntimeException) { message = "연결하지 못했어요. ClipboardBridge를 열어 권한을 확인해 주세요." }
     }
     private fun readClipboard() {
         if (clipboardRead || !visible || !focused || !unlocked()) return
@@ -182,10 +183,10 @@ open class ShareActivity : ComponentActivity() {
             else {
                 val selected = item.text?.toString() ?: error("Unsupported")
                 SecureProtocol.textBytes(selected)
-                text = selected; loading = false; message = "텍스트 · ${selected.toByteArray(Charsets.UTF_8).size}바이트"
+                text = selected; loading = false; message = "텍스트 · ${sizeText(selected.toByteArray(Charsets.UTF_8).size)}"
                 maybeSendAutomatically()
             }
-        } catch (_: Exception) { loading = false; message = "현재 클립보드에 지원하는 텍스트·이미지가 없거나 읽을 수 없습니다."; cancelAutomatic("") }
+        } catch (_: Exception) { loading = false; message = "보낼 수 있는 텍스트나 이미지가 없어요. 먼저 내용을 복사해 주세요."; cancelAutomatic("") }
     }
     private fun prepare(intent: Intent, allowAutomatic: Boolean) {
         newSelection(allowAutomatic && sharing.immediate)
@@ -195,7 +196,7 @@ open class ShareActivity : ComponentActivity() {
             if (mime == "text/plain") {
                 val selected = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: error("No text")
                 SecureProtocol.textBytes(selected)
-                text = selected; message = "텍스트 · ${selected.toByteArray(Charsets.UTF_8).size}바이트"; loading = false
+                text = selected; message = "텍스트 · ${sizeText(selected.toByteArray(Charsets.UTF_8).size)}"; loading = false
                 main.post { maybeSendAutomatically() }
             } else {
                 require(mime.startsWith("image/"))
@@ -203,12 +204,12 @@ open class ShareActivity : ComponentActivity() {
                     else @Suppress("DEPRECATION") (intent.getParcelableExtra<android.os.Parcelable>(Intent.EXTRA_STREAM) as? Uri)
                 prepareImage(uri ?: intent.clipData?.getItemAt(0)?.uri ?: error("No image"))
             }
-        } catch (_: Exception) { loading = false; message = "일반 텍스트나 이미지 한 장만 공유할 수 있습니다."; cancelAutomatic("") }
+        } catch (_: Exception) { loading = false; message = "텍스트나 이미지 한 장만 보낼 수 있어요."; cancelAutomatic("") }
     }
     private fun prepareImage(source: Uri) {
         require(SharePolicy.validUri(source.scheme, source.authority, source.toString().length))
         val attempt = epoch; val cancel = cancellation
-        message = "이미지를 전송 가능한 크기로 준비하고 있습니다."
+        message = "이미지를 보내기 좋은 크기로 줄이고 있어요."
         task = worker.submit {
             try {
                 val prepared = ShareReader.image(contentResolver, source, cancel)
@@ -217,13 +218,13 @@ open class ShareActivity : ComponentActivity() {
                 runOnUiThread {
                     if (attempt == epoch && !isDestroyed && !cancel.isCanceled) {
                         image = prepared; preview = thumbnail; loading = false
-                        message = "이미지 ${prepared.width}×${prepared.height} · ${prepared.bytes.size}바이트"
+                        message = "이미지 ${prepared.width}×${prepared.height} · ${sizeText(prepared.bytes.size)}"
                         maybeSendAutomatically()
                     }
                 }
             } catch (_: Exception) {
                 runOnUiThread { if (attempt == epoch && !isDestroyed) {
-                    loading = false; message = "이미지를 읽지 못했습니다. 한 장, 32 MiB 이하의 지원 이미지를 공유해 주세요."; cancelAutomatic("")
+                    loading = false; message = "이미지를 읽지 못했어요. 32MB 이하의 이미지 한 장을 골라 주세요."; cancelAutomatic("")
                 } }
             }
         }

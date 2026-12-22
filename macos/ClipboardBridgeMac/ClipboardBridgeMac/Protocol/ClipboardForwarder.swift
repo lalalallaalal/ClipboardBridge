@@ -8,6 +8,11 @@ nonisolated struct ClipboardForwarder {
     private var pending: Item?
     private var changedAt: TimeInterval = 0
 
+    /// Password managers mark secrets and one-time values with these types (nspasteboard.org). Never forwarded automatically.
+    static func isPrivate(types: [String]) -> Bool {
+        types.contains("org.nspasteboard.ConcealedType") || types.contains("org.nspasteboard.TransientType")
+    }
+
     mutating func arm(changeCount: Int) {
         self.changeCount = changeCount
         pending = nil

@@ -94,7 +94,7 @@ private actor HistoryWorker {
 final class HistoryStore: ObservableObject {
     @Published private(set) var entries: [HistorySummary] = []
     @Published private(set) var enabled: Bool
-    @Published private(set) var status = "앞으로 공유한 항목을 이 기기에 암호화해 보관합니다."
+    @Published private(set) var status = "주고받은 내용을 이 Mac에 암호화해서 보관해요."
     private let worker = HistoryWorker()
     private var tail: Task<Void, Never>?
     private var timer: Task<Void, Never>?
@@ -103,7 +103,7 @@ final class HistoryStore: ObservableObject {
     private var pending = 0
     init() {
         enabled = UserDefaults.standard.object(forKey: "ClipboardBridge.historyEnabled") as? Bool ?? true
-        if !enabled { status = "보관 꺼짐 — 기존 기록은 유지됩니다." }
+        if !enabled { status = "기록을 더 남기지 않아요. 지금까지의 기록은 그대로 있어요." }
     }
     func start() {
         guard !started else { return }; started = true
@@ -118,7 +118,7 @@ final class HistoryStore: ObservableObject {
     func setEnabled(_ value: Bool) {
         enabled = value; captureGeneration += 1
         UserDefaults.standard.set(value, forKey: "ClipboardBridge.historyEnabled")
-        status = value ? "앞으로 공유한 항목부터 보관합니다." : "보관 꺼짐 — 기존 기록은 유지됩니다."
+        status = value ? "지금부터 주고받는 내용을 보관해요." : "기록을 더 남기지 않아요. 지금까지의 기록은 그대로 있어요."
     }
     private func enqueue(_ operation: @escaping @MainActor () async -> Void) {
         let previous = tail
@@ -127,31 +127,31 @@ final class HistoryStore: ObservableObject {
     private func reload() async throws {
         let (rows, damaged) = try await worker.snapshot()
         entries = rows
-        if damaged { status = "일부 기록을 읽지 못했습니다. 안전을 위해 새 보관을 중지했습니다. 전체 삭제로 초기화할 수 있습니다." }
+        if damaged { status = "일부 기록을 읽지 못해 새 기록을 남기지 않고 있어요. ‘전체 삭제’를 누르면 처음부터 다시 시작할 수 있어요." }
     }
     func refresh() {
         enqueue { [weak self] in
             guard let self else { return }
-            do { try await self.reload() } catch { self.status = "기록을 열지 못했습니다. 전송은 계속 사용할 수 있습니다." }
+            do { try await self.reload() } catch { self.status = "기록을 열지 못했어요. 보내고 받는 데는 문제없어요." }
         }
     }
     func record(direction: HistoryRecord.Direction, kind: HistoryRecord.Kind, payload: Data) {
         guard enabled else { return }
-        guard pending < 8 else { status = "기록 저장이 밀려 이번 항목은 보관하지 못했습니다."; return }
+        guard pending < 8 else { status = "한꺼번에 많이 주고받아 방금 내용은 기록하지 못했어요."; return }
         let record = HistoryRecord(direction: direction, kind: kind, payload: payload), generation = captureGeneration
         pending += 1
         enqueue { [weak self] in
             guard let self else { return }; defer { self.pending -= 1 }
             guard self.enabled, self.captureGeneration == generation else { return }
             do { try await self.worker.add(record); try await self.reload() }
-            catch { self.status = "일부 기록을 저장하지 못했습니다. 전송 결과에는 영향이 없습니다." }
+            catch { self.status = "일부 기록을 저장하지 못했어요. 보내고 받는 데는 문제없어요." }
         }
     }
     func read(_ id: UUID, completion: @escaping @MainActor (HistoryRecord) -> Void) {
         enqueue { [weak self] in
             guard let self else { return }
             do { completion(try await self.worker.read(id)) }
-            catch { self.status = "기록이 만료·삭제되었거나 읽을 수 없습니다."; try? await self.reload() }
+            catch { self.status = "이 기록을 열 수 없어요. 보관 기간이 지났거나 삭제됐을 수 있어요."; try? await self.reload() }
         }
     }
     func previewImage(_ id: UUID) async throws -> CGImage {
@@ -163,26 +163,26 @@ final class HistoryStore: ObservableObject {
         await tail?.value
         do {
             try await worker.exportImage(id, to: url)
-            status = "이미지를 파일로 저장했습니다."
+            status = "이미지를 저장했어요."
             return true
         } catch {
-            status = "이미지를 저장하지 못했습니다. 기록이 만료됐거나 선택한 위치에 쓸 수 없습니다."
+            status = "이미지를 저장하지 못했어요. 보관 기간이 지났거나 저장할 수 없는 위치예요."
             return false
         }
     }
     func delete(_ id: UUID) {
         enqueue { [weak self] in
             guard let self else { return }
-            do { try await self.worker.delete(id); try await self.reload(); self.status = "이 기기에서 기록을 삭제했습니다." }
-            catch { self.status = "기록을 삭제하지 못했습니다." }
+            do { try await self.worker.delete(id); try await self.reload(); self.status = "기록을 삭제했어요." }
+            catch { self.status = "기록을 삭제하지 못했어요." }
         }
     }
     func clear() {
         captureGeneration += 1
         enqueue { [weak self] in
             guard let self else { return }
-            do { try await self.worker.clear(); self.entries = []; self.status = "이 기기의 기록을 모두 삭제했습니다." }
-            catch { self.status = "기록을 삭제하지 못했습니다." }
+            do { try await self.worker.clear(); self.entries = []; self.status = "이 Mac의 기록을 모두 삭제했어요." }
+            catch { self.status = "기록을 삭제하지 못했어요." }
         }
     }
 }
