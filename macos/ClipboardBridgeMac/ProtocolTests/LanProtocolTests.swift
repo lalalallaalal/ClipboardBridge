@@ -81,4 +81,14 @@ final class LanProtocolTests: XCTestCase {
         _ = buffer.observe(changeCount: 2, text: "new", now: 2)
         XCTAssertEqual(buffer.takeItem(now: 2.1, canSend: true, debounce: 0.05), .text("new"))
     }
+    func testPhotoGroupSharedVectorAndBounds() throws {
+        let body = Data([1,2,3,4,5,6,7,8,10,0,3,0]), group = try PhotoGroup(body: body)
+        XCTAssertEqual(group.total, 10); XCTAssertEqual(group.index, 3); XCTAssertEqual(group.body, body)
+        XCTAssertEqual(try LanProtocol.Header(bytes: LanProtocol.Header(kind: .phoneGroup, id: 7, length: 12).bytes).kind.rawValue, 12)
+        XCTAssertThrowsError(try LanProtocol.Header(kind: .phoneGroup, id: 7, length: 13))
+        for tail in [[1,0,0,0], [101,0,0,0], [10,0,10,0]] as [[UInt8]] { XCTAssertThrowsError(try PhotoGroup(body: body.prefix(8) + Data(tail))) }
+        XCTAssertThrowsError(try PhotoGroup(body: body.prefix(11)))
+        XCTAssertEqual(LanFeatures.body, Data("CBLFEAT1".utf8) + Data([1,0,0,0]))
+        XCTAssertNoThrow(try LanProtocol.Header(kind: .probe, id: 1, length: LanFeatures.body.count))
+    }
 }

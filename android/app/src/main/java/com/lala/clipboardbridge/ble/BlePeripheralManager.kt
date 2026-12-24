@@ -22,6 +22,7 @@ import java.io.File
 import com.lala.clipboardbridge.lan.LanServer
 import com.lala.clipboardbridge.protocol.LanOffer
 import com.lala.clipboardbridge.protocol.LanProtocol
+import com.lala.clipboardbridge.protocol.PhotoGroup
 import com.lala.clipboardbridge.protocol.durationText
 import com.lala.clipboardbridge.protocol.sizeText
 import com.lala.clipboardbridge.protocol.ClipboardImage
@@ -332,6 +333,37 @@ class BlePeripheralManager(private val context: Context) {
     fun sendPhoneImage(image: ClipboardImage) {
         if (!state.lanConnected) { state = state.copy(delivery = "이미지는 고속 연결됐을 때 보낼 수 있어요. Mac과 같은 Wi-Fi에 연결해 주세요."); return }
         sendPhoneItem(LanProtocol.PHONE_IMAGE, image.bytes)
+    }
+    val supportsPhotoGroups: Boolean get() = lan.supportsPhotoGroups
+    val photoGroupsSettled: Boolean get() = lan.featuresSettled
+    private var sendingPhotos = false
+    /** Reserves the link until [endPhotos], so nothing else is sent between photos that belong together. */
+    fun beginPhotos(): Boolean {
+        if (!state.lanConnected || state.waiting) return false
+        sendingPhotos = true
+        state = state.copy(phoneSending = true, waiting = true, progress = 0f, delivery = "사진을 보낼 준비를 하고 있어요.")
+        return true
+    }
+    /** The callback gets the Mac's copy status, or null when the photo did not arrive. */
+    fun sendPhoto(image: ClipboardImage, group: PhotoGroup, completion: (Int?) -> Unit): Boolean {
+        if (!sendingPhotos || !state.lanConnected) return false
+        val accepted = lan.sendPhone(LanProtocol.PHONE_IMAGE, image.bytes, group) { result ->
+            result.fold(onSuccess = { delivery ->
+                history.record(HistoryDirection.TO_MAC, HistoryKind.IMAGE, image.bytes)
+                state = state.copy(delivered = state.delivered + 1)
+                history.afterBacklog { completion(delivery.status) }
+            }, onFailure = { completion(null) })
+        }
+        if (accepted) state = state.copy(sent = state.sent + 1)
+        return accepted
+    }
+    fun photoProgress(sent: Int, total: Int) {
+        if (sendingPhotos) state = state.copy(progress = sent.toFloat() / total, delivery = "사진 ${total}장 중 ${sent}장을 보냈어요.")
+    }
+    fun endPhotos(message: String) {
+        if (!sendingPhotos) return
+        sendingPhotos = false
+        state = state.copy(phoneSending = false, waiting = session?.waitingForContent == true, delivery = message)
     }
     private fun sendPhoneItem(kind: Int, bytes: ByteArray) {
         if (state.waiting) return

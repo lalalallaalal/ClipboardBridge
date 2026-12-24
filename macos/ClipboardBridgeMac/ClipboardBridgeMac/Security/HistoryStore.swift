@@ -168,10 +168,10 @@ final class HistoryStore: ObservableObject {
             do { try await self.reload() } catch { self.status = "기록을 열지 못했어요. 보내고 받는 데는 문제없어요." }
         }
     }
-    func record(direction: HistoryRecord.Direction, kind: HistoryRecord.Kind, payload: Data) {
+    func record(direction: HistoryRecord.Direction, kind: HistoryRecord.Kind, payload: Data, id: UUID = UUID()) {
         guard enabled else { return }
         guard pending < 8 else { status = "한꺼번에 많이 주고받아 방금 내용은 기록하지 못했어요."; return }
-        let record = HistoryRecord(direction: direction, kind: kind, payload: payload), generation = captureGeneration
+        let record = HistoryRecord(id: id, direction: direction, kind: kind, payload: payload), generation = captureGeneration
         pending += 1
         enqueue { [weak self] in
             guard let self else { return }; defer { self.pending -= 1 }
@@ -187,12 +187,18 @@ final class HistoryStore: ObservableObject {
             catch { self.status = "이 기록을 열 수 없어요. 보관 기간이 지났거나 삭제됐을 수 있어요."; try? await self.reload() }
         }
     }
+    /// One of several photos shared together: a real file for pasting them all, and a normal record. False if the file
+    /// could not be written. Waits for the encryption to catch up, so a long series does not lose records.
+    func receivePhoto(_ image: ClipboardImage, id: UUID, name: String) async -> Bool {
+        if pending >= 4 { await tail?.value }
+        record(direction: .toMac, kind: .image, payload: image.data, id: id)
+        return await sharedFiles.receive(image.data, id: id, name: name)
+    }
     /// Real files of these images, in the given order, for other apps to take. See `SharedImageFiles`.
     func files(for ids: [UUID]) -> [URL] {
-        guard let reader else { return [] }
         let names = HistorySummary.exportFileNames(for: entries)
-        let made = sharedFiles.make(ids.compactMap { id in names[id].map { (id, $0) } }, from: reader)
-        return ids.compactMap { made[$0] }
+        let made = reader.map { sharedFiles.make(ids.compactMap { id in names[id].map { (id, $0) } }, from: $0) } ?? [:]
+        return ids.compactMap { made[$0] ?? sharedFiles.existing($0) }
     }
     /// Copies several images the way Finder copies files. Returns how many.
     func copyFiles(_ ids: [UUID], to board: NSPasteboard) -> Int {
@@ -241,18 +247,26 @@ final class HistoryStore: ObservableObject {
             : "\(ids.count)장 중 \(saved)장만 저장했어요. 나머지는 보관 기간이 지났거나 저장하지 못했어요."
         return saved
     }
-    func delete(_ id: UUID) {
+    func delete(_ id: UUID) { delete([id]) }
+    func delete(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
         enqueue { [weak self] in
             guard let self else { return }
-            do { try await self.worker.delete(id); try await self.reload(); self.status = "기록을 삭제했어요." }
-            catch { self.status = "기록을 삭제하지 못했어요." }
+            var deleted = 0
+            for id in ids {
+                self.sharedFiles.forget(id)
+                if (try? await self.worker.delete(id)) != nil { deleted += 1 }
+            }
+            try? await self.reload()
+            self.status = deleted < ids.count ? "기록을 삭제하지 못했어요."
+                : deleted == 1 ? "기록을 삭제했어요." : "기록 \(deleted)개를 삭제했어요."
         }
     }
     func clear() {
         captureGeneration += 1
         enqueue { [weak self] in
             guard let self else { return }
-            do { try await self.worker.clear(); self.entries = []; self.pruneSharedFiles(); self.status = "이 Mac의 기록을 모두 삭제했어요." }
+            do { try await self.worker.clear(); self.entries = []; self.sharedFiles.removeAll(); self.status = "이 Mac의 기록을 모두 삭제했어요." }
             catch { self.status = "기록을 삭제하지 못했어요." }
         }
     }

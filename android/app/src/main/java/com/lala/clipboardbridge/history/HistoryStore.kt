@@ -94,6 +94,10 @@ class HistoryStore(context: Context) {
             finally { pending.decrementAndGet() }
         }
     }
+    /** Lets a long series of photos wait for the encryption to catch up instead of losing records. */
+    fun afterBacklog(action: () -> Unit) {
+        if (pending.get() < 4) action() else worker.execute { main.post(action) }
+    }
     private fun thumbnail(bytes: ByteArray): ByteArray? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)

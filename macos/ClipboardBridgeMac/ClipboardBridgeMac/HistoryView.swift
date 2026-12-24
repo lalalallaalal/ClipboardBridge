@@ -9,6 +9,7 @@ struct HistoryView: View {
     let imageWindow: HistoryImageWindow
     @State private var confirmClear = false
     @State private var selection: Set<UUID> = []
+    @State private var deleting: [UUID] = []
     @AppStorage("ClipboardBridge.historyAlbum") private var showsAlbum = false
     private var images: [HistorySummary] { history.entries.filter { $0.kind == .image } }
     private var days: [Date] {
@@ -112,13 +113,22 @@ struct HistoryView: View {
                     Button("크게 보기") { view(chosen.count > 1 ? chosen : images.map(\.id), startingAt: chosen[0]) }
                     Button("복사") { ble.copyHistoryImages(chosen) }.help("⌘C로도 복사할 수 있어요")
                     Button("저장") { HistoryImageExport.run(chosen, from: history) }.help("선택한 이미지를 파일로 저장")
+                    Button("삭제", role: .destructive) { delete(chosen) }.help("선택한 이미지만 이 Mac의 기록에서 삭제 (⌘⌫)")
                 }.disabled(chosen.isEmpty)
             }
+            .alert("선택한 이미지 \(deleting.count)장을 삭제할까요?", isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), presenting: deleting) { ids in
+                Button("취소", role: .cancel) { }
+                Button("\(ids.count)장 삭제", role: .destructive) { history.delete(ids) }
+            } message: { _ in Text("삭제하면 되돌릴 수 없어요. Galaxy에 있는 사진과 기록은 그대로 남아요.") }
             HistoryAlbum(history: history, images: images, selection: $selection,
-                         open: { view($0, startingAt: $1) }, copy: ble.copyHistoryImages)
+                         open: { view($0, startingAt: $1) }, copy: ble.copyHistoryImages, delete: delete)
                 .background(.white, in: RoundedRectangle(cornerRadius: 16))
                 .clipShape(RoundedRectangle(cornerRadius: 16))
         }
+    }
+    /// One image goes at once, as in the list. Several are easy to select by accident, so they are confirmed first.
+    private func delete(_ ids: [UUID]) {
+        if ids.count > 1 { deleting = ids } else { history.delete(ids) }
     }
     private func view(_ ids: [UUID], startingAt id: UUID) {
         imageWindow.show(id, among: ids, from: history, copy: ble.copyHistory)

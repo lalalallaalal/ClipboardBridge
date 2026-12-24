@@ -51,6 +51,11 @@ nonisolated struct HistorySummary: Identifiable, Sendable {
         }
         return names
     }
+    /// Photos shared together get one time and their position, so they stay in order wherever they are pasted.
+    static func groupFileName(for date: Date, index: Int, format: ClipboardImage.Format, timeZone: TimeZone = .current) -> String {
+        let name = exportFileName(for: date, format: format, timeZone: timeZone) as NSString
+        return "\(name.deletingPathExtension)_\(String(format: "%03d", index + 1)).\(name.pathExtension)"
+    }
     /// The first of name, name_2, name_3, … that `accepts` takes.
     static func numbered(_ name: String, accepts: (String) throws -> Bool) rethrows -> String {
         let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension

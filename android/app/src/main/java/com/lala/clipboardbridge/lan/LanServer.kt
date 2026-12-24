@@ -51,6 +51,11 @@ class LanServer(private val context: Context,
     private var phoneOutbox = LanPhoneOutbox() // Main only.
     private var reverseSocket: SSLSocket? = null // Main only, identity isolates late callbacks.
     private var phoneTimeout: Runnable? = null
+    private var features: Int? = null // Main only. Null until this Mac has said what it supports.
+    private var connectedAt = 0L
+    val supportsPhotoGroups: Boolean get() = connected && (features ?: 0) and LanFeatures.PHOTO_GROUPS != 0
+    /** Older Macs never announce features, so silence counts as an answer after a moment. */
+    val featuresSettled: Boolean get() = features != null || SystemClock.elapsedRealtime() - connectedAt > 1500
     private var phoneCompletion: ((Result<LanPhoneOutbox.Delivery>) -> Unit)? = null
     /**
      * Ends a link from the main thread. Closing a TLS socket writes a close alert, which is network I/O and
@@ -76,16 +81,22 @@ class LanServer(private val context: Context,
         val callback = phoneCompletion; phoneCompletion = null; phoneOutbox = LanPhoneOutbox()
         callback?.invoke(Result.failure(IOException("LAN transfer stopped")))
     }
-    fun sendPhone(kind: Int, bytes: ByteArray, completion: (Result<LanPhoneOutbox.Delivery>) -> Unit): Boolean {
+    /** `group` is left out for a Mac that does not support it. */
+    fun sendPhone(kind: Int, bytes: ByteArray, group: PhotoGroup? = null, completion: (Result<LanPhoneOutbox.Delivery>) -> Unit): Boolean {
         val client = reverseSocket ?: return false
         if (!connected || client !== socket || phoneCompletion != null) return false
         val request = try { phoneOutbox.begin(kind, bytes, SystemClock.elapsedRealtime()) } catch (_: Exception) { return false }
         phoneCompletion = completion
         val attempt = epoch
+        val position = group?.takeIf { supportsPhotoGroups }?.body()
         sender.execute {
             try {
                 check(attempt == epoch && socket === client)
-                write(client, request.kind, request.id, request.bytes)
+                // One lock: nothing may come between a photo and its position.
+                synchronized(outputLock) {
+                    if (position != null) write(client, LanProtocol.PHONE_GROUP, request.id, position)
+                    write(client, request.kind, request.id, request.bytes)
+                }
             } catch (_: Exception) {
                 main.post { if (reverseSocket === client && phoneCompletion != null) { failPhone(); release(client) } }
             }
@@ -242,7 +253,7 @@ class LanServer(private val context: Context,
         client.soTimeout = 120000
         write(client, LanProtocol.WELCOME, 0)
         main.post { if (attempt == epoch && socket === client) {
-            failPhone(); reverseSocket = client
+            failPhone(); reverseSocket = client; features = null; connectedAt = SystemClock.elapsedRealtime()
             offerChanged(null); stateChanged(true, "고속 연결됐어요.")
         } }
         protocolStage = "DATA"
@@ -265,6 +276,9 @@ class LanServer(private val context: Context,
             }
             require(header.kind in listOf(LanProtocol.PROBE, LanProtocol.IMAGE, LanProtocol.TEXT) && header.id == nextId)
             nextId++
+            if (header.kind == LanProtocol.PROBE) LanFeatures.decode(bytes)?.let { value ->
+                main.post { if (attempt == epoch && reverseSocket === client) features = value }
+            }
             val status = if (header.kind == LanProtocol.PROBE) 0 else {
                 val done = CountDownLatch(1); var result: Int? = null
                 main.post {

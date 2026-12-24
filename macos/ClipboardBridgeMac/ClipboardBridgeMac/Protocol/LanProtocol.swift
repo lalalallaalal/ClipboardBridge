@@ -20,10 +20,33 @@ nonisolated struct LanOffer: Equatable {
     }
 }
 
+/// Position of one photo among several the user shared together. It arrives right before that photo.
+nonisolated struct PhotoGroup: Equatable {
+    static let size = 12
+    static let maxPhotos = 100
+    let id: Data
+    let total: Int
+    let index: Int
+    var body: Data { id + SecureProtocol.u16(total) + SecureProtocol.u16(index) }
+    init(body: Data) throws {
+        guard body.count == Self.size else { throw SecureProtocol.Failure.invalid }
+        let bytes = Data(body)
+        id = bytes.subdata(in: 0..<8); total = SecureProtocol.read16(bytes, 8); index = SecureProtocol.read16(bytes, 10)
+        guard (2...Self.maxPhotos).contains(total), index < total else { throw SecureProtocol.Failure.invalid }
+    }
+}
+
+/// What this Mac understands beyond the offer version. It is sent as a small probe, which every phone version answers,
+/// so older phones stay connected and simply ignore it.
+nonisolated enum LanFeatures {
+    static let photoGroups = 1
+    static let body = Data("CBLFEAT1".utf8) + SecureProtocol.u32(photoGroups)
+}
+
 nonisolated enum LanProtocol {
     static let maxImage = 8 * 1024 * 1024
     static let maxProbe = 4 * 1024 * 1024
-    enum Kind: UInt8 { case hello = 1, welcome, probe, image, text, receipt, ping, pong, phoneText, phoneImage, phoneReceipt }
+    enum Kind: UInt8 { case hello = 1, welcome, probe, image, text, receipt, ping, pong, phoneText, phoneImage, phoneReceipt, phoneGroup }
     struct Header {
         let kind: Kind
         let id: UInt32
@@ -37,6 +60,7 @@ nonisolated enum LanProtocol {
             case .image, .phoneImage: valid = id > 0 && (33...maxImage).contains(length)
             case .text, .phoneText: valid = id > 0 && (1...SecureProtocol.maxText).contains(length)
             case .receipt, .phoneReceipt: valid = id > 0 && length == 33
+            case .phoneGroup: valid = id > 0 && length == PhotoGroup.size
             }
             guard valid else { throw SecureProtocol.Failure.invalid }
             self.kind = kind; self.id = id; self.length = length

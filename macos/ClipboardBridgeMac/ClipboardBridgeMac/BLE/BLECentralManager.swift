@@ -5,6 +5,16 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
+/// Photos the user shared together on the phone, received so far.
+struct ReceivedPhotos {
+    let group: Data
+    let started = Date()
+    var photos: [Int: UUID] = [:] // By position, so a photo that is sent again replaces itself.
+    /// The clipboard after these photos were last put there. Any other value means the user has copied something since.
+    var changeCount: Int?
+    var ids: [UUID] { photos.sorted { $0.key < $1.key }.map(\.value) }
+}
+
 struct DiscoveredPhone: Identifiable {
     let id: UUID
     let name: String
@@ -24,12 +34,17 @@ final class BLECentralManager: NSObject, ObservableObject {
     @Published private(set) var lanStatus = "고속 연결을 기다리고 있어요."
     @Published private(set) var benchmarking = false
     @Published private(set) var benchmarkResult = ""
-    let history = HistoryStore()
+    let history: HistoryStore
+    private let board: NSPasteboard
     private var pendingHistoryText: String?
     private let lan = LanClient()
     private var lanWired = false
     private var benchmarkTask: Task<Void, Never>?
     private var clipboardDetectedAt: TimeInterval?
+    /// Tests pass their own history and pasteboard, so they never touch the user's.
+    init(history: HistoryStore? = nil, board: NSPasteboard = .general) {
+        self.history = history ?? HistoryStore(); self.board = board
+    }
     var canShare: Bool { authenticated || lanReady }
     @Published private(set) var waiting = false
     @Published private(set) var sent = 0
@@ -37,7 +52,8 @@ final class BLECentralManager: NSObject, ObservableObject {
     @Published private(set) var received = 0
     @Published private(set) var receivedImage: ClipboardImage?
     @Published private(set) var automaticReceive = UserDefaults.standard.object(forKey: "ClipboardBridge.automaticReceive") as? Bool ?? true
-    var hasReceivedItem: Bool { receivedText != nil || receivedImage != nil }
+    @Published private var receivedPhotos: ReceivedPhotos?
+    var hasReceivedItem: Bool { receivedText != nil || receivedImage != nil || receivedPhotos != nil }
     @Published private(set) var receivedText: String?
     @Published private(set) var delivery = "—"
     @Published private(set) var progress: Double = 0
@@ -92,9 +108,9 @@ final class BLECentralManager: NSObject, ObservableObject {
 
     private func setupLAN() {
         guard !lanWired else { return }; lanWired = true
-        lan.onPhonePayload = { [weak self] kind, bytes in
+        lan.onPhonePayload = { [weak self] kind, bytes, group in
             guard let self else { throw SecureProtocol.Failure.notReady }
-            return try await self.receivePhone(kind: kind, bytes: bytes)
+            return try await self.receivePhone(kind: kind, bytes: bytes, group: group)
         }
         lan.onChange = { [weak self] in
             guard let self else { return }
@@ -150,14 +166,14 @@ final class BLECentralManager: NSObject, ObservableObject {
     }
     private func armClipboardForwarder() {
         // Do not read/send whatever happened to be copied before opting in or connecting.
-        clipboardForwarder.arm(changeCount: NSPasteboard.general.changeCount)
+        clipboardForwarder.arm(changeCount: board.changeCount)
         nextClipboardPoll = now + (lanReady ? 0.1 : 0.25)
         autoForwardStatus = "자동 보내기가 켜져 있어요. 새로 복사한 내용부터 보내요."
     }
     private func pollClipboard() {
         guard canShare, autoForwardEnabled, now >= nextClipboardPoll else { return }
         nextClipboardPoll = now + (lanReady ? 0.1 : 0.25)
-        let pasteboard = NSPasteboard.general
+        let pasteboard = board
         let count = pasteboard.changeCount
         if clipboardForwarder.changeCount != count {
             clipboardDetectedAt = now
@@ -195,7 +211,7 @@ final class BLECentralManager: NSObject, ObservableObject {
             let conversion = Task.detached(priority: .userInitiated) { try? ClipboardImage.prepare(data, highSpeed: true, allowJPEG: allowJPEG) }
             let image = await withTaskCancellationHandler(operation: { await conversion.value }, onCancel: { conversion.cancel() })
             guard let self, !Task.isCancelled, self.generation == connection, self.canShare,
-                  NSPasteboard.general.changeCount == count, !automatic || self.autoForwardEnabled else { return }
+                  board.changeCount == count, !automatic || self.autoForwardEnabled else { return }
             self.clipboardPreparation = nil
             guard let image else {
                 if automatic { self.autoForwardStatus = "이미지를 읽지 못했거나 너무 커서 보내지 못했어요." }
@@ -422,7 +438,7 @@ final class BLECentralManager: NSObject, ObservableObject {
     func sendClipboard() {
         guard canShare, !waiting else { return }
         clipboardDetectedAt = now
-        let pasteboard = NSPasteboard.general, count = NSPasteboard.general.changeCount
+        let pasteboard = board, count = board.changeCount
         if let data = Self.imageData(on: pasteboard) {
             guard pasteboard.changeCount == count else { return }
             clipboardForwarder.arm(changeCount: count)
@@ -484,7 +500,6 @@ final class BLECentralManager: NSObject, ObservableObject {
     }
     private func writeRemoteClipboard(text: String?, image: ClipboardImage?) -> Bool {
         guard text != nil || image != nil else { return false }
-        let board = NSPasteboard.general
         board.clearContents()
         let copied: Bool
         if let image { copied = Self.writeImage(image.data, to: board) }
@@ -506,10 +521,48 @@ final class BLECentralManager: NSObject, ObservableObject {
     }
     func copyReceived() {
         guard canShare, hasReceivedItem else { return }
+        if let photos = receivedPhotos {
+            let copied = copyPhotos(photos.ids)
+            receivedPhotos?.changeCount = board.changeCount
+            delivery = copied > 0 ? "사진 \(copied)장을 복사했어요. ⌘V로 한 번에 붙여넣으세요." : "받은 지 오래되어 복사하지 못했어요. 공유 기록에서 골라 복사해 주세요."
+            return
+        }
         delivery = writeRemoteClipboard(text: receivedText, image: receivedImage)
             ? "복사했어요. ⌘V로 붙여넣으세요." : "복사하지 못했어요. 다시 눌러 주세요."
     }
-    private func receivePhone(kind: LanProtocol.Kind, bytes: Data) async throws -> UInt8 {
+    /// Puts all photos of the group received so far on the clipboard, unless the user has copied something else meanwhile.
+    func receivePhoto(_ image: ClipboardImage, _ position: PhotoGroup) async -> UInt8 {
+        if receivedPhotos?.group != position.id { receivedPhotos = ReceivedPhotos(group: position.id) }
+        receivedText = nil; receivedImage = nil
+        let first = receivedPhotos!.photos.isEmpty
+        var stored = true
+        if receivedPhotos?.photos[position.index] == nil {
+            let id = UUID(), name = HistorySummary.groupFileName(for: receivedPhotos!.started, index: position.index, format: image.format)
+            received += 1
+            stored = await history.receivePhoto(image, id: id, name: name)
+            guard receivedPhotos?.group == position.id else { return 0 }
+            if stored { receivedPhotos?.photos[position.index] = id }
+        }
+        let count = receivedPhotos!.photos.count
+        guard automaticReceive, first || receivedPhotos?.changeCount == board.changeCount else {
+            delivery = "Galaxy에서 사진 \(count)장을 받았어요. ‘받은 내용 복사’를 눌러 주세요."
+            return 0
+        }
+        guard stored, copyPhotos(receivedPhotos!.ids) == count else {
+            delivery = "사진을 받았지만 모두 복사하지는 못했어요. 공유 기록에서 골라 복사해 주세요."
+            return 3
+        }
+        receivedPhotos?.changeCount = board.changeCount
+        delivery = "Galaxy에서 받은 사진 \(count)장을 복사했어요. ⌘V로 한 번에 붙여넣으세요."
+        return 1
+    }
+    private func copyPhotos(_ ids: [UUID]) -> Int {
+        let copied = history.copyFiles(ids, to: board)
+        clipboardPreparation?.cancel(); clipboardPreparation = nil
+        clipboardForwarder.arm(changeCount: board.changeCount)
+        return copied
+    }
+    private func receivePhone(kind: LanProtocol.Kind, bytes: Data, group: PhotoGroup?) async throws -> UInt8 {
         let image: ClipboardImage?, text: String?
         if kind == .phoneImage {
             let decode = Task.detached(priority: .userInitiated) {
@@ -528,7 +581,8 @@ final class BLECentralManager: NSObject, ObservableObject {
         }
         try Task.checkCancellation()
         guard lanReady else { throw SecureProtocol.Failure.notReady }
-        receivedText = text; receivedImage = image; received += 1
+        if let group, let image { return await receivePhoto(image, group) }
+        receivedText = text; receivedImage = image; receivedPhotos = nil; received += 1
         let status: UInt8 = automaticReceive ? (writeRemoteClipboard(text: text, image: image) ? 1 : 3) : 0
         history.record(direction: .toMac, kind: image == nil ? .text : .image, payload: bytes)
         delivery = status == 1 ? "Galaxy에서 받은 내용을 복사했어요. ⌘V로 붙여넣으세요."
@@ -538,7 +592,6 @@ final class BLECentralManager: NSObject, ObservableObject {
     func copyHistory(_ id: UUID) {
         history.read(id) { [weak self] record in
             guard let self else { return }
-            let board = NSPasteboard.general
             board.clearContents()
             let copied = record.kind == .text
                 ? board.setString(String(data: record.payload, encoding: .utf8) ?? "", forType: .string)
@@ -551,9 +604,7 @@ final class BLECentralManager: NSObject, ObservableObject {
     }
     func copyHistoryImages(_ ids: [UUID]) {
         guard ids.count > 1 else { ids.first.map(copyHistory); return }
-        let board = NSPasteboard.general, copied = history.copyFiles(ids, to: board)
-        clipboardPreparation?.cancel(); clipboardPreparation = nil
-        clipboardForwarder.arm(changeCount: board.changeCount)
+        let copied = copyPhotos(ids)
         delivery = copied > 0 ? "이미지 \(copied)장을 복사했어요. 원하는 앱에 붙여넣으세요." : "기록을 복사하지 못했어요."
     }
     func resendHistory(_ id: UUID) {
@@ -583,7 +634,7 @@ final class BLECentralManager: NSObject, ObservableObject {
                 }
                 if autoForwardEnabled && !lanReady { armClipboardForwarder() }
             case let .text(text):
-                receivedText = text; receivedImage = nil; received += 1
+                receivedText = text; receivedImage = nil; receivedPhotos = nil; received += 1
                 history.record(direction: .toMac, kind: .text, payload: Data(text.utf8))
             case let .lanOffer(offer): lan.connect(offer)
             case .image: throw SecureProtocol.Failure.invalid // Images are Mac → Android only.

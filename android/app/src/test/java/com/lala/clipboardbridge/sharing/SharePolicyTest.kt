@@ -40,4 +40,11 @@ class SharePolicyTest {
         for (mime in listOf("image/jpeg", "image/heic", "image/heif")) assertTrue(SharePolicy.photo(mime))
         for (mime in listOf("image/png", "image/webp", "image/gif", "image/bmp", null)) assertFalse(SharePolicy.photo(mime))
     }
+    @Test fun photoResultsSayWhatToDoNext() {
+        assertEquals("사진 3장을 보냈어요. Mac에서 한 번에 붙여넣으세요.", SharePolicy.photoResult(3, 0, copied = true, grouped = true))
+        assertEquals("사진 2장을 보냈어요. 1장은 읽지 못해 뺐어요. Mac에서 ‘받은 내용 복사’를 눌러 주세요.", SharePolicy.photoResult(2, 1, copied = false, grouped = true))
+        assertTrue(SharePolicy.photoResult(3, 0, copied = true, grouped = false).contains("공유 기록"))
+        assertFalse(SharePolicy.photoResult(0, 3, copied = false, grouped = true).contains("보냈어요"))
+        assertEquals("사진 3장을 보내고 멈췄어요. 7장이 남았어요.", SharePolicy.photoPause(3, 7))
+    }
 }

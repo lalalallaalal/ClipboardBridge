@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// Shared images as a grid that behaves like Finder: drag over empty space to select several, ⌘-click and ⌘A,
-/// double-click to open, ⌘C to copy, and drag the selection into a folder or straight into another app.
+/// double-click to open, ⌘C to copy, ⌘⌫ to delete, and drag the selection into a folder or straight into another app.
 struct HistoryAlbum: NSViewRepresentable {
     let history: HistoryStore
     /// Images only, newest first.
@@ -11,6 +11,7 @@ struct HistoryAlbum: NSViewRepresentable {
     /// The images to browse and the one to start with.
     let open: ([UUID], UUID) -> Void
     let copy: ([UUID]) -> Void
+    let delete: ([UUID]) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView { context.coordinator.makeView() }
@@ -49,6 +50,10 @@ struct HistoryAlbum: NSViewRepresentable {
             grid.onCopy = { [weak self] in
                 guard let self, !self.selected.isEmpty else { return }
                 self.album.copy(self.selected)
+            }
+            grid.onDelete = { [weak self] in
+                guard let self, !self.selected.isEmpty else { return }
+                self.album.delete(self.selected)
             }
             let source = NSCollectionViewDiffableDataSource<Date, UUID>(collectionView: grid) { [weak self] view, path, id in
                 let item = view.makeItem(withIdentifier: AlbumItem.identifier, for: path)
@@ -149,6 +154,7 @@ struct HistoryAlbum: NSViewRepresentable {
 final class AlbumCollectionView: NSCollectionView {
     var onOpen: ((IndexPath?) -> Void)?
     var onCopy: (() -> Void)?
+    var onDelete: (() -> Void)?
 
     /// The space beside a narrow photo counts as empty, so a selection rectangle can start there.
     override func indexPathForItem(at point: NSPoint) -> IndexPath? {
@@ -175,6 +181,7 @@ final class AlbumCollectionView: NSCollectionView {
         switch event.keyCode {
         case 8: onCopy?(); return true
         case 0: selectAll(nil); return true
+        case 51: if !event.isARepeat { onDelete?() }; return true // Backspace
         default: return super.performKeyEquivalent(with: event)
         }
     }

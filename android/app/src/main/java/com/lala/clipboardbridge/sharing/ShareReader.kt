@@ -1,6 +1,7 @@
 package com.lala.clipboardbridge.sharing
 
 import android.content.ContentResolver
+import android.content.res.AssetFileDescriptor
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -16,7 +17,10 @@ import java.nio.ByteBuffer
 object ShareReader {
     fun image(resolver: ContentResolver, uri: Uri, cancel: CancellationSignal): ClipboardImage {
         require(SharePolicy.validUri(uri.scheme, uri.authority, uri.toString().length))
-        val source = resolver.openAssetFileDescriptor(uri, "r", cancel) ?: throw IOException("Image unavailable")
+        return image(resolver.openAssetFileDescriptor(uri, "r", cancel) ?: throw IOException("Image unavailable"), cancel)
+    }
+    /** Reads and closes the file. */
+    fun image(source: AssetFileDescriptor, cancel: CancellationSignal): ClipboardImage {
         val bytes = source.use { descriptor ->
             require(descriptor.declaredLength <= SharePolicy.MAX_SOURCE)
             descriptor.createInputStream().use { input ->

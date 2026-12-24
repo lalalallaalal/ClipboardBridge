@@ -52,4 +52,22 @@ class LanProtocolTest {
         }
         assertThrows(IllegalArgumentException::class.java) { LanOffer.decode(bytes.copyOf(70)) }
     }
+    @Test fun photoGroupVectorAndBounds() {
+        val body = ByteArray(8) { (it + 1).toByte() } + byteArrayOf(10, 0, 3, 0)
+        val group = PhotoGroup.decode(body)
+        assertEquals(10, group.total); assertEquals(3, group.index); assertArrayEquals(body, group.body())
+        assertEquals(LanProtocol.PHONE_GROUP, LanProtocol.header(LanProtocol.Header(LanProtocol.PHONE_GROUP, 7, 12).bytes()).kind)
+        assertThrows(IllegalArgumentException::class.java) { LanProtocol.Header(LanProtocol.PHONE_GROUP, 7, 13) }
+        for ((total, index) in listOf(1 to 0, 101 to 0, 10 to 10)) assertThrows(IllegalArgumentException::class.java) {
+            PhotoGroup.decode(body.copyOf(8) + SecureProtocol.u16(total) + SecureProtocol.u16(index))
+        }
+        assertThrows(IllegalArgumentException::class.java) { PhotoGroup.decode(body.copyOf(11)) }
+    }
+    @Test fun featuresAreRecognisedOnlyInTheirOwnProbe() {
+        val body = "CBLFEAT1".toByteArray() + byteArrayOf(1, 0, 0, 0)
+        assertArrayEquals(body, LanFeatures.body(LanFeatures.PHOTO_GROUPS)); assertEquals(1, LanFeatures.decode(body))
+        assertEquals(5, LanFeatures.decode(body.copyOf().also { it[8] = 5 })) // Unknown bits do no harm.
+        assertNull(LanFeatures.decode(ByteArray(12) { 0xA5.toByte() })); assertNull(LanFeatures.decode(body + 0))
+        LanProtocol.Header(LanProtocol.PROBE, 1, body.size) // Phones that do not know features still answer it.
+    }
 }

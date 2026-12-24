@@ -22,6 +22,17 @@ object SharePolicy {
         val scale = minOf(1.0, edge.toDouble() / maxOf(width, height), sqrt(pixels.toDouble() / (width.toDouble() * height)))
         return maxOf(1, (width * scale).toInt()) to maxOf(1, (height * scale).toInt())
     }
+    /** What the user reads after sharing several photos. */
+    fun photoResult(sent: Int, skipped: Int, copied: Boolean, grouped: Boolean): String = when {
+        sent == 0 -> "사진을 읽지 못해 보내지 못했어요. 32MB 이하의 이미지를 골라 주세요."
+        else -> "사진 ${sent}장을 보냈어요. " + (if (skipped > 0) "${skipped}장은 읽지 못해 뺐어요. " else "") + when {
+            sent == 1 && copied -> "Mac에서 바로 붙여넣으세요."
+            !grouped -> "Mac의 공유 기록에서 볼 수 있어요. Mac 앱을 업데이트하면 한 번에 붙여넣을 수 있어요."
+            copied -> "Mac에서 한 번에 붙여넣으세요."
+            else -> "Mac에서 ‘받은 내용 복사’를 눌러 주세요."
+        }
+    }
+    fun photoPause(sent: Int, remaining: Int) = "사진 ${sent}장을 보내고 멈췄어요. ${remaining}장이 남았어요."
     fun boundedRead(input: InputStream, limit: Int = MAX_SOURCE): ByteArray {
         val result = ByteArrayOutputStream(); val buffer = ByteArray(16384)
         while (true) {

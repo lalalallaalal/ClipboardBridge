@@ -25,12 +25,40 @@ class LanTicket(val offer: LanOffer, val expires: Long) {
     }
 }
 
+/** Position of one photo among several the user shared together. Sent right before that photo. */
+class PhotoGroup(val id: ByteArray, val total: Int, val index: Int) {
+    init { require(id.size == ID_SIZE && total in 2..MAX_PHOTOS && index in 0 until total) }
+    fun body() = id + SecureProtocol.u16(total) + SecureProtocol.u16(index)
+    companion object {
+        const val ID_SIZE = 8
+        const val SIZE = 12
+        const val MAX_PHOTOS = 100
+        fun decode(bytes: ByteArray): PhotoGroup {
+            require(bytes.size == SIZE)
+            return PhotoGroup(bytes.copyOfRange(0, 8), SecureProtocol.read16(bytes, 8), SecureProtocol.read16(bytes, 10))
+        }
+    }
+}
+
+/**
+ * What a newer Mac understands beyond the offer version. It arrives as a small PROBE, which every phone version
+ * answers, so older phones stay connected. Unknown bits are ignored.
+ */
+object LanFeatures {
+    const val PHOTO_GROUPS = 1
+    private val PREFIX = "CBLFEAT1".toByteArray(Charsets.US_ASCII)
+    fun body(features: Int) = PREFIX + SecureProtocol.u32(features)
+    fun decode(probe: ByteArray): Int? =
+        if (probe.size == 12 && probe.copyOf(8).contentEquals(PREFIX)) (0..3).fold(0) { value, i -> value or ((probe[8 + i].toInt() and 255) shl (8 * i)) } else null
+}
+
 object LanProtocol {
     const val MAX_IMAGE = 8 * 1024 * 1024
     const val MAX_PROBE = 4 * 1024 * 1024
     const val HELLO = 1; const val WELCOME = 2; const val PROBE = 3; const val IMAGE = 4
     const val TEXT = 5; const val RECEIPT = 6; const val PING = 7; const val PONG = 8
     const val PHONE_TEXT = 9; const val PHONE_IMAGE = 10; const val PHONE_RECEIPT = 11
+    const val PHONE_GROUP = 12
     data class Header(val kind: Int, val id: Long, val length: Int) {
         init {
             require(id in 0..0xffffffffL)
@@ -41,6 +69,7 @@ object LanProtocol {
                 IMAGE, PHONE_IMAGE -> id > 0 && length in 33..MAX_IMAGE
                 TEXT, PHONE_TEXT -> id > 0 && length in 1..SecureProtocol.MAX_TEXT
                 RECEIPT, PHONE_RECEIPT -> id > 0 && length == 33
+                PHONE_GROUP -> id > 0 && length == PhotoGroup.SIZE
                 else -> false
             })
         }
