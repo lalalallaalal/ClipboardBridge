@@ -42,34 +42,30 @@ nonisolated struct HistorySummary: Identifiable, Sendable {
         formatter.dateFormat = "yyyyMMdd_HHmmss"
         return "ClipboardBridge_\(formatter.string(from: date)).\(format.fileExtension)"
     }
+    /// One distinct file name per image, for saving several at once. Images shared in the same second get _2, _3, …
+    static func exportFileNames(for entries: [HistorySummary], timeZone: TimeZone = .current) -> [UUID: String] {
+        var used = Set<String>(), names: [UUID: String] = [:]
+        for entry in entries where entry.kind == .image {
+            let name = exportFileName(for: entry.date, format: entry.imageFormat ?? .png, timeZone: timeZone)
+            names[entry.id] = numbered(name) { used.insert($0).inserted }
+        }
+        return names
+    }
+    /// The first of name, name_2, name_3, … that `accepts` takes.
+    static func numbered(_ name: String, accepts: (String) throws -> Bool) rethrows -> String {
+        let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+        var candidate = name, number = 1
+        while try !accepts(candidate) { number += 1; candidate = "\(base)_\(number).\(ext)" }
+        return candidate
+    }
 }
 
-/// Owned by one worker actor (or synchronously by a test). Never accessed on the BLE queue.
-nonisolated final class HistoryArchive {
-    private let directory: URL
-    private let key: SymmetricKey
-    private let maxCount: Int
-    private let maxBytes: Int
-    private let retention: TimeInterval
-    private var index: [UUID: (HistorySummary, Int)] = [:]
-    private(set) var damagedFiles = false
-    init(directory: URL, key: Data, now: Date = Date(), maxCount: Int = 100,
-         maxBytes: Int = 128 * 1024 * 1024, retention: TimeInterval = 7 * 86400) throws {
-        guard key.count == 32 else { throw SecureProtocol.Failure.invalid }
-        self.directory = directory; self.key = SymmetricKey(data: key)
-        self.maxCount = maxCount; self.maxBytes = maxBytes; self.retention = retention
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]) where file.pathExtension == "cbh" {
-            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
-            do {
-                let record = try read(id)
-                index[id] = (record.summary, try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-            } catch { damagedFiles = true } // Leave unreadable files for explicit delete; never silently replace a lost key.
-        }
-        try prune(now: now)
-    }
-    private func path(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".cbh") }
-    private func aad(_ id: UUID) -> Data { Data(("ClipboardBridge/history/v1/" + id.uuidString).utf8) }
+/// Decrypts single records. It holds nothing that changes and records are written atomically, so any thread may use it.
+nonisolated struct HistoryReader: Sendable {
+    let directory: URL
+    let key: SymmetricKey
+    func path(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".cbh") }
+    func aad(_ id: UUID) -> Data { Data(("ClipboardBridge/history/v1/" + id.uuidString).utf8) }
     func read(_ id: UUID) throws -> HistoryRecord {
         let file = path(id)
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
@@ -81,11 +77,38 @@ nonisolated final class HistoryArchive {
         try record.validate()
         return record
     }
+}
+
+/// Owned by one worker actor (or synchronously by a test). Never accessed on the BLE queue.
+nonisolated final class HistoryArchive {
+    let reader: HistoryReader
+    private let maxCount: Int
+    private let maxBytes: Int
+    private let retention: TimeInterval
+    private var index: [UUID: (HistorySummary, Int)] = [:]
+    private(set) var damagedFiles = false
+    init(directory: URL, key: Data, now: Date = Date(), maxCount: Int = 100,
+         maxBytes: Int = 128 * 1024 * 1024, retention: TimeInterval = 7 * 86400) throws {
+        guard key.count == 32 else { throw SecureProtocol.Failure.invalid }
+        reader = HistoryReader(directory: directory, key: SymmetricKey(data: key))
+        self.maxCount = maxCount; self.maxBytes = maxBytes; self.retention = retention
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]) where file.pathExtension == "cbh" {
+            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
+            do {
+                let record = try read(id)
+                index[id] = (record.summary, try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+            } catch { damagedFiles = true } // Leave unreadable files for explicit delete; never silently replace a lost key.
+        }
+        try prune(now: now)
+    }
+    private func path(_ id: UUID) -> URL { reader.path(id) }
+    func read(_ id: UUID) throws -> HistoryRecord { try reader.read(id) }
     func append(_ record: HistoryRecord, now: Date = Date()) throws {
         guard !damagedFiles else { throw SecureProtocol.Failure.invalid }
         try record.validate()
         guard index[record.id] == nil else { return }
-        let bytes = try AES.GCM.seal(JSONEncoder().encode(record), using: key, authenticating: aad(record.id)).combined!
+        let bytes = try AES.GCM.seal(JSONEncoder().encode(record), using: reader.key, authenticating: reader.aad(record.id)).combined!
         guard bytes.count <= maxBytes else { throw SecureProtocol.Failure.invalid }
         try bytes.write(to: path(record.id), options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path(record.id).path)
@@ -101,7 +124,7 @@ nonisolated final class HistoryArchive {
         index.removeValue(forKey: id)
     }
     func clear() throws {
-        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) where file.pathExtension == "cbh" { try FileManager.default.removeItem(at: file) }
+        for file in try FileManager.default.contentsOfDirectory(at: reader.directory, includingPropertiesForKeys: nil) where file.pathExtension == "cbh" { try FileManager.default.removeItem(at: file) }
         index.removeAll(); damagedFiles = false
     }
     private func prune(now: Date) throws {

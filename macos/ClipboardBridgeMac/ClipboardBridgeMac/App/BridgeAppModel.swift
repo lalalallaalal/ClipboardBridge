@@ -49,6 +49,7 @@ final class BridgeAppModel: ObservableObject {
         observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         observers.removeAll()
         ble.shutdown()
+        ble.history.removeSharedFiles()
     }
     func refreshLoginStatus() {
         let status = SMAppService.mainApp.status

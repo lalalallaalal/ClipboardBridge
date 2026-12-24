@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import UniformTypeIdentifiers
 
 struct HistoryView: View {
@@ -7,6 +8,9 @@ struct HistoryView: View {
     @ObservedObject var history: HistoryStore
     let imageWindow: HistoryImageWindow
     @State private var confirmClear = false
+    @State private var selection: Set<UUID> = []
+    @AppStorage("ClipboardBridge.historyAlbum") private var showsAlbum = false
+    private var images: [HistorySummary] { history.entries.filter { $0.kind == .image } }
     private var days: [Date] {
         Set(history.entries.map { Calendar.current.startOfDay(for: $0.date) }).sorted(by: >)
     }
@@ -14,6 +18,9 @@ struct HistoryView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("공유 기록").font(.title2)
+                Picker("보기", selection: $showsAlbum) {
+                    Text("목록").tag(false); Text("앨범").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer()
                 Button("새로고침", action: history.refresh)
                 Button("전체 삭제", role: .destructive) { confirmClear = true }
@@ -33,11 +40,13 @@ struct HistoryView: View {
                     Text("Galaxy와 주고받은 텍스트와 이미지가 여기에 쌓여요.").foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity)
                 Spacer()
+            } else if showsAlbum {
+                album
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(days, id: \.self) { day in
-                            Text(dayLabel(day)).font(.headline).padding(.top, 8)
+                            Text(HistoryAlbum.dayLabel(day)).font(.headline).padding(.top, 8)
                             ForEach(history.entries.filter { Calendar.current.isDate($0.date, inSameDayAs: day) }) { row in
                                 BridgeCard {
                                     VStack(alignment: .leading, spacing: 8) {
@@ -49,14 +58,17 @@ struct HistoryView: View {
                                         }.font(.caption).foregroundStyle(.secondary)
                                         if row.kind == .image {
                                             if let data = row.thumbnail, let image = HistoryThumbnails.image(for: row.id, data: data) {
-                                                Button { imageWindow.show(row.id, from: history) } label: {
+                                                Button { view(images.map(\.id), startingAt: row.id) } label: {
                                                     Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 192, maxHeight: 140)
                                                 }
                                                 .buttonStyle(.plain)
-                                                .help("이미지 크게 보기")
+                                                .overlay(PhotoDragSource(image: image, file: { history.files(for: [row.id]).first },
+                                                                         ended: { history.dragEnded([row.id], dropped: $0) },
+                                                                         clicked: { view(images.map(\.id), startingAt: row.id) }))
+                                                .help("누르면 크게 보고, 끌어다 놓으면 다른 앱에 넣거나 저장해요")
                                                 .accessibilityLabel("이미지 크게 보기")
                                             } else {
-                                                Button("이미지 크게 보기") { imageWindow.show(row.id, from: history) }
+                                                Button("이미지 크게 보기") { view(images.map(\.id), startingAt: row.id) }
                                             }
                                         } else {
                                             Text(row.preview).lineLimit(3).textSelection(.enabled)
@@ -86,10 +98,30 @@ struct HistoryView: View {
             Button("전체 삭제", role: .destructive, action: history.clear)
         } message: { Text("삭제하면 되돌릴 수 없어요. Galaxy에 있는 기록은 그대로 남아요.") }
     }
-    private func dayLabel(_ day: Date) -> String {
-        if Calendar.current.isDateInToday(day) { return "오늘" }
-        if Calendar.current.isDateInYesterday(day) { return "어제" }
-        return day.formatted(date: .abbreviated, time: .omitted)
+    @ViewBuilder private var album: some View {
+        if images.isEmpty {
+            Text("아직 주고받은 이미지가 없어요.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            // Records can expire or be deleted while selected.
+            let chosen = images.map(\.id).filter(selection.contains)
+            HStack {
+                Text(chosen.isEmpty ? "빈 곳에서 드래그하면 여러 장을 선택할 수 있어요." : "\(chosen.count)장 선택함 · 다른 앱이나 폴더로 끌어다 놓으세요.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Group {
+                    Button("크게 보기") { view(chosen.count > 1 ? chosen : images.map(\.id), startingAt: chosen[0]) }
+                    Button("복사") { ble.copyHistoryImages(chosen) }.help("⌘C로도 복사할 수 있어요")
+                    Button("저장") { HistoryImageExport.run(chosen, from: history) }.help("선택한 이미지를 파일로 저장")
+                }.disabled(chosen.isEmpty)
+            }
+            HistoryAlbum(history: history, images: images, selection: $selection,
+                         open: { view($0, startingAt: $1) }, copy: ble.copyHistoryImages)
+                .background(.white, in: RoundedRectangle(cornerRadius: 16))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+    }
+    private func view(_ ids: [UUID], startingAt id: UUID) {
+        imageWindow.show(id, among: ids, from: history, copy: ble.copyHistory)
     }
 }
 
@@ -105,6 +137,21 @@ enum HistoryThumbnails {
         if let cached = cache.object(forKey: id as NSUUID) { return cached }
         guard let image = NSImage(data: data) else { return nil }
         cache.setObject(image, forKey: id as NSUUID)
+        return image
+    }
+
+    /// Album pictures, decoded from the original because the stored thumbnail is too small for the grid.
+    private static let sharpCache: NSCache<NSUUID, NSImage> = {
+        let cache = NSCache<NSUUID, NSImage>()
+        cache.countLimit = 128
+        return cache
+    }()
+    static func sharp(_ id: UUID) -> NSImage? { sharpCache.object(forKey: id as NSUUID) }
+    static func any(_ id: UUID) -> NSImage? { sharp(id) ?? cache.object(forKey: id as NSUUID) }
+    static func loadSharp(_ id: UUID, from history: HistoryStore) async -> NSImage? {
+        guard let decoded = try? await history.albumImage(id, maxEdge: 400) else { return nil }
+        let image = NSImage(cgImage: decoded, size: NSSize(width: decoded.width, height: decoded.height))
+        sharpCache.setObject(image, forKey: id as NSUUID)
         return image
     }
 }
@@ -127,14 +174,43 @@ enum HistoryImageExport {
         if let window = NSApp.keyWindow { panel.beginSheetModal(for: window) { finish($0) } }
         else { panel.begin { finish($0) } }
     }
+    /// Several images go into one folder the user chooses.
+    static func run(_ ids: [UUID], from history: HistoryStore) {
+        guard ids.count > 1 else { if let id = ids.first { run(id, from: history) }; return }
+        let panel = NSOpenPanel()
+        panel.message = "이미지 \(ids.count)장을 저장할 폴더를 고르세요."
+        panel.prompt = "여기에 저장"
+        panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true
+        func finish(_ response: NSApplication.ModalResponse) {
+            guard response == .OK, let folder = panel.url else { return }
+            Task { await history.exportImages(ids, into: folder) }
+        }
+        if let window = NSApp.keyWindow { panel.beginSheetModal(for: window) { finish($0) } }
+        else { panel.begin { finish($0) } }
+    }
+}
+
+/// The images being browsed in the viewer window and the one on screen.
+@MainActor
+final class HistoryImageBrowser: ObservableObject {
+    @Published private(set) var ids: [UUID] = []
+    @Published private(set) var index = 0
+    var current: UUID? { ids.indices.contains(index) ? ids[index] : nil }
+    func open(_ id: UUID, among ids: [UUID]) {
+        self.ids = ids.contains(id) ? ids : [id]
+        index = self.ids.firstIndex(of: id) ?? 0
+    }
+    func canMove(_ step: Int) -> Bool { ids.indices.contains(index + step) }
+    func move(_ step: Int) { if canMove(step) { index += step } }
 }
 
 @MainActor
 final class HistoryImageWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
-    private var displayedID: UUID?
+    private let browser = HistoryImageBrowser()
 
-    func show(_ id: UUID, from history: HistoryStore) {
+    func show(_ id: UUID, among ids: [UUID], from history: HistoryStore, copy: @escaping (UUID) -> Void) {
+        browser.open(id, among: ids)
         let viewer: NSWindow
         if let window {
             viewer = window
@@ -148,28 +224,26 @@ final class HistoryImageWindow: NSObject, NSWindowDelegate {
             viewer.isReleasedWhenClosed = false
             viewer.collectionBehavior.insert(.fullScreenPrimary)
             viewer.delegate = self
-            viewer.center()
-            window = viewer
-        }
-        if displayedID != id {
-            displayedID = id
             viewer.contentViewController = NSHostingController(rootView: HistoryImagePreview(
-                history: history, id: id,
+                history: history, browser: browser, copy: copy,
                 close: { [weak viewer] in viewer?.performClose(nil) }
             ))
+            viewer.setContentSize(size)
+            viewer.center()
+            window = viewer
         }
         viewer.makeKeyAndOrderFront(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
         window = nil
-        displayedID = nil
     }
 }
 
 private struct HistoryImagePreview: View {
     let history: HistoryStore
-    let id: UUID
+    @ObservedObject var browser: HistoryImageBrowser
+    let copy: (UUID) -> Void
     let close: () -> Void
     @State private var image: CGImage?
     @State private var failed = false
@@ -183,6 +257,15 @@ private struct HistoryImagePreview: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
+                if browser.ids.count > 1 {
+                    Button("이전 이미지", systemImage: "chevron.left") { browser.move(-1) }
+                        .keyboardShortcut(.leftArrow, modifiers: []).disabled(!browser.canMove(-1)).labelStyle(.iconOnly).help("이전 이미지 (←)")
+                    Text("\(browser.index + 1) / \(browser.ids.count)").monospacedDigit()
+                        .accessibilityLabel("\(browser.ids.count)장 중 \(browser.index + 1)번째")
+                    Button("다음 이미지", systemImage: "chevron.right") { browser.move(1) }
+                        .keyboardShortcut(.rightArrow, modifiers: []).disabled(!browser.canMove(1)).labelStyle(.iconOnly).help("다음 이미지 (→)")
+                    Divider().frame(height: 16)
+                }
                 if image != nil {
                     Slider(value: $zoom, in: 1...4) { Text("확대 배율") }
                         .labelsHidden()
@@ -194,7 +277,14 @@ private struct HistoryImagePreview: View {
                         quarterTurns = (quarterTurns + 1) % 4
                         pan = CGSize(width: -pan.height, height: pan.width)
                     }
+                    .labelStyle(.iconOnly).help("90도 회전")
+                    Button("복사", systemImage: "doc.on.doc") {
+                        // Read when pressed: SwiftUI may run a shortcut with the closure of an earlier picture.
+                        if let id = browser.current { copy(id); saveNote = "복사했어요." }
+                    }
+                        .keyboardShortcut("c").help("이미지 복사 (⌘C)")
                     Button("저장", systemImage: "square.and.arrow.down") {
+                        guard let id = browser.current else { return }
                         HistoryImageExport.run(id, from: history) { saved in
                             saveNote = saved ? "저장했어요." : "저장하지 못했어요."
                         }
@@ -221,16 +311,19 @@ private struct HistoryImagePreview: View {
             }
             .background(.black)
         }
-        .frame(minWidth: 480, minHeight: 320)
+        .frame(minWidth: 620, minHeight: 320)
         .onChange(of: zoom) { _, value in
             if value == 1 { pan = .zero }
         }
-        .task(id: id) {
+        .task(id: browser.current) {
+            guard let id = browser.current else { return }
+            zoom = 1; quarterTurns = 0; pan = .zero; saveNote = nil
+            // The previous picture stays until the next one is ready, so browsing does not flash.
             do {
                 let loaded = try await history.previewImage(id)
-                if !Task.isCancelled { image = loaded }
+                if !Task.isCancelled { image = loaded; failed = false }
             } catch {
-                if !Task.isCancelled { failed = true }
+                if !Task.isCancelled { image = nil; failed = true }
             }
         }
     }
@@ -251,9 +344,9 @@ private struct HistoryImagePreview: View {
             .offset(position)
             .frame(width: viewport.width, height: viewport.height)
             .clipped()
-            .background(PhotoZoomInput { factor, anchor in
+            .background(PhotoZoomInput(onZoom: { factor, anchor in
                 zoom(by: factor, around: anchor, fitted: fitted, viewport: viewport)
-            })
+            }, onSwipe: zoom > 1 ? nil : { browser.move($0) }))
             .contentShape(Rectangle())
             .gesture(DragGesture()
                 .updating($drag) { value, translation, _ in translation = value.translation }
@@ -262,6 +355,15 @@ private struct HistoryImagePreview: View {
                                      height: center.height + value.translation.height),
                               image: size, viewport: viewport)
                 }, isEnabled: zoom > 1)
+            .overlay {
+                // Zoomed in, dragging moves the picture instead.
+                if zoom == 1 {
+                    PhotoDragSource(image: browser.current.flatMap(HistoryThumbnails.any), file: { browser.current.flatMap { history.files(for: [$0]).first } },
+                                    ended: { dropped in browser.current.map { history.dragEnded([$0], dropped: dropped) } })
+                        .frame(width: fitted.width, height: fitted.height)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 
     private func zoom(by factor: CGFloat, around anchor: CGPoint, fitted: CGSize, viewport: CGSize) {
@@ -299,13 +401,19 @@ private struct HistoryImagePreview: View {
 /// Passes native pinch and wheel events to the canvas without taking mouse drags away from SwiftUI.
 private struct PhotoZoomInput: NSViewRepresentable {
     let onZoom: (CGFloat, CGPoint) -> Void
+    /// Called once per sideways two-finger swipe with -1 (previous) or 1 (next). Nil while zoomed in.
+    let onSwipe: ((Int) -> Void)?
 
     func makeNSView(context: Context) -> InputView { InputView() }
-    func updateNSView(_ view: InputView, context: Context) { view.onZoom = onZoom }
+    func updateNSView(_ view: InputView, context: Context) { view.onZoom = onZoom; view.onSwipe = onSwipe }
     static func dismantleNSView(_ view: InputView, coordinator: ()) { view.stopMonitoring() }
 
     final class InputView: NSView {
         var onZoom: ((CGFloat, CGPoint) -> Void)?
+        var onSwipe: ((Int) -> Void)?
+        private enum Gesture { case undecided, vertical, sideways, finished }
+        private var gesture = Gesture.undecided
+        private var travel: CGFloat = 0
         private var monitor: Any?
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -330,12 +438,25 @@ private struct PhotoZoomInput: NSViewRepresentable {
             guard bounds.contains(location) else { return false }
             if event.type == .magnify {
                 if event.magnification != 0 { onZoom(max(0.1, 1 + event.magnification), location) }
+            } else if isSideways(event) {
+                travel += event.scrollingDeltaX
+                if gesture == .sideways, abs(travel) > 40, let onSwipe { gesture = .finished; onSwipe(travel < 0 ? 1 : -1) }
             } else if event.scrollingDeltaY != 0 && event.momentumPhase.isEmpty {
                 let sensitivity = event.hasPreciseScrollingDeltas ? 0.012 : 0.15
                 let delta = min(max(event.scrollingDeltaY * sensitivity, -1), 1)
                 onZoom(exp(delta), location)
             }
             return true
+        }
+
+        /// A trackpad gesture keeps the direction it started in, so a slanted swipe never also zooms.
+        private func isSideways(_ event: NSEvent) -> Bool {
+            guard event.hasPreciseScrollingDeltas, !(event.phase.isEmpty && event.momentumPhase.isEmpty) else { return false }
+            if event.phase.contains(.began) || event.phase.contains(.mayBegin) { gesture = .undecided; travel = 0 }
+            if gesture == .undecided, event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
+                gesture = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? .sideways : .vertical
+            }
+            return gesture == .sideways || gesture == .finished
         }
     }
 }

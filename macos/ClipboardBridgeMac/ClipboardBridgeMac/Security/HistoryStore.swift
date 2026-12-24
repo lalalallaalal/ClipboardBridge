@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Combine
 import Security
 import CryptoKit
@@ -25,6 +26,8 @@ nonisolated enum HistoryKey {
 
 private actor HistoryWorker {
     private var archive: HistoryArchive?
+    /// Tests pass their own archive; the app opens its folder and Keychain key on first use.
+    init(archive: sending HistoryArchive?) { self.archive = archive }
     private func folder() throws -> URL {
         let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         var url = root.appendingPathComponent("ClipboardBridge/History-v1", isDirectory: true)
@@ -41,9 +44,9 @@ private actor HistoryWorker {
         archive = value
         return value
     }
-    func snapshot() throws -> ([HistorySummary], Bool) {
+    func snapshot() throws -> ([HistorySummary], Bool, HistoryReader) {
         let store = try storage()
-        return (try store.list(), store.damagedFiles)
+        return (try store.list(), store.damagedFiles, store.reader)
     }
     func add(_ record: HistoryRecord) throws {
         var thumbnail: Data?
@@ -75,6 +78,29 @@ private actor HistoryWorker {
         else { throw SecureProtocol.Failure.invalid }
         return image
     }
+    /// Sharper than the stored thumbnail, much smaller than the photo. Kept in memory only.
+    func albumImage(_ id: UUID, maxEdge: Int) throws -> CGImage {
+        try Task.checkCancellation()
+        let record = try read(id)
+        guard record.kind == .image,
+              let source = CGImageSourceCreateWithData(record.payload as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxEdge, kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        else { throw SecureProtocol.Failure.invalid }
+        return image
+    }
+    /// Saves into a folder the user chose, never replacing a file that is already there.
+    func exportImage(_ id: UUID, named name: String, into folder: URL) throws {
+        let record = try read(id)
+        guard record.kind == .image else { throw SecureProtocol.Failure.invalid }
+        _ = try HistorySummary.numbered(name) { candidate in
+            let url = folder.appendingPathComponent(candidate)
+            do { try record.payload.write(to: url, options: .withoutOverwriting); return true }
+            catch CocoaError.fileWriteFileExists { return false }
+            catch { try? FileManager.default.removeItem(at: url); throw error }
+        }
+    }
     func exportImage(_ id: UUID, to url: URL) throws {
         let record = try read(id)
         guard record.kind == .image else { throw SecureProtocol.Failure.invalid }
@@ -95,18 +121,24 @@ final class HistoryStore: ObservableObject {
     @Published private(set) var entries: [HistorySummary] = []
     @Published private(set) var enabled: Bool
     @Published private(set) var status = "주고받은 내용을 이 Mac에 암호화해서 보관해요."
-    private let worker = HistoryWorker()
+    private let worker: HistoryWorker
+    private var reader: HistoryReader?
+    private let sharedFiles: SharedImageFiles
+    private var onClipboard: (ids: Set<UUID>, changeCount: Int)?
     private var tail: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var started = false
     private var captureGeneration = 0
     private var pending = 0
-    init() {
+    init(archive: sending HistoryArchive? = nil, sharedFiles: SharedImageFiles? = nil) {
+        worker = HistoryWorker(archive: archive)
+        self.sharedFiles = sharedFiles ?? SharedImageFiles()
         enabled = UserDefaults.standard.object(forKey: "ClipboardBridge.historyEnabled") as? Bool ?? true
         if !enabled { status = "기록을 더 남기지 않아요. 지금까지의 기록은 그대로 있어요." }
     }
     func start() {
         guard !started else { return }; started = true
+        sharedFiles.removeAll()
         refresh()
         timer = Task { [weak self] in
             while !Task.isCancelled {
@@ -125,8 +157,9 @@ final class HistoryStore: ObservableObject {
         tail = Task { await previous?.value; await operation() }
     }
     private func reload() async throws {
-        let (rows, damaged) = try await worker.snapshot()
-        entries = rows
+        let (rows, damaged, reader) = try await worker.snapshot()
+        entries = rows; self.reader = reader
+        pruneSharedFiles()
         if damaged { status = "일부 기록을 읽지 못해 새 기록을 남기지 않고 있어요. ‘전체 삭제’를 누르면 처음부터 다시 시작할 수 있어요." }
     }
     func refresh() {
@@ -154,6 +187,28 @@ final class HistoryStore: ObservableObject {
             catch { self.status = "이 기록을 열 수 없어요. 보관 기간이 지났거나 삭제됐을 수 있어요."; try? await self.reload() }
         }
     }
+    /// Real files of these images, in the given order, for other apps to take. See `SharedImageFiles`.
+    func files(for ids: [UUID]) -> [URL] {
+        guard let reader else { return [] }
+        let names = HistorySummary.exportFileNames(for: entries)
+        let made = sharedFiles.make(ids.compactMap { id in names[id].map { (id, $0) } }, from: reader)
+        return ids.compactMap { made[$0] }
+    }
+    /// Copies several images the way Finder copies files. Returns how many.
+    func copyFiles(_ ids: [UUID], to board: NSPasteboard) -> Int {
+        let urls = files(for: ids)
+        guard !urls.isEmpty else { return 0 }
+        board.clearContents()
+        guard board.writeObjects(urls.map { $0 as NSURL }) else { return 0 }
+        onClipboard = (Set(ids), board.changeCount)
+        return urls.count
+    }
+    func dragEnded(_ ids: [UUID], dropped: Bool) { sharedFiles.dragEnded(ids, dropped: dropped, inUse: idsOnClipboard) }
+    func removeSharedFiles() { sharedFiles.removeAll() }
+    private var idsOnClipboard: Set<UUID> {
+        onClipboard.flatMap { NSPasteboard.general.changeCount == $0.changeCount ? $0.ids : nil } ?? []
+    }
+    private func pruneSharedFiles() { sharedFiles.prune(records: Set(entries.map(\.id)), inUse: idsOnClipboard) }
     func previewImage(_ id: UUID) async throws -> CGImage {
         await tail?.value
         return try await worker.previewImage(id)
@@ -170,6 +225,22 @@ final class HistoryStore: ObservableObject {
             return false
         }
     }
+    func albumImage(_ id: UUID, maxEdge: Int) async throws -> CGImage { try await worker.albumImage(id, maxEdge: maxEdge) }
+    /// Same export for several images and one chosen folder. Returns how many were saved.
+    @discardableResult
+    func exportImages(_ ids: [UUID], into folder: URL) async -> Int {
+        await tail?.value
+        let names = HistorySummary.exportFileNames(for: entries)
+        var saved = 0
+        for id in ids {
+            guard let name = names[id] else { continue }
+            if (try? await worker.exportImage(id, named: name, into: folder)) != nil { saved += 1 }
+        }
+        status = saved == ids.count ? "이미지 \(saved)장을 저장했어요."
+            : saved == 0 ? "이미지를 저장하지 못했어요. 보관 기간이 지났거나 저장할 수 없는 위치예요."
+            : "\(ids.count)장 중 \(saved)장만 저장했어요. 나머지는 보관 기간이 지났거나 저장하지 못했어요."
+        return saved
+    }
     func delete(_ id: UUID) {
         enqueue { [weak self] in
             guard let self else { return }
@@ -181,7 +252,7 @@ final class HistoryStore: ObservableObject {
         captureGeneration += 1
         enqueue { [weak self] in
             guard let self else { return }
-            do { try await self.worker.clear(); self.entries = []; self.status = "이 Mac의 기록을 모두 삭제했어요." }
+            do { try await self.worker.clear(); self.entries = []; self.pruneSharedFiles(); self.status = "이 Mac의 기록을 모두 삭제했어요." }
             catch { self.status = "기록을 삭제하지 못했어요." }
         }
     }

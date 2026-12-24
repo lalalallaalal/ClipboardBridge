@@ -549,6 +549,13 @@ final class BLECentralManager: NSObject, ObservableObject {
             self.delivery = copied ? "복사했어요. 원하는 앱에 붙여넣으세요." : "기록을 복사하지 못했어요."
         }
     }
+    func copyHistoryImages(_ ids: [UUID]) {
+        guard ids.count > 1 else { ids.first.map(copyHistory); return }
+        let board = NSPasteboard.general, copied = history.copyFiles(ids, to: board)
+        clipboardPreparation?.cancel(); clipboardPreparation = nil
+        clipboardForwarder.arm(changeCount: board.changeCount)
+        delivery = copied > 0 ? "이미지 \(copied)장을 복사했어요. 원하는 앱에 붙여넣으세요." : "기록을 복사하지 못했어요."
+    }
     func resendHistory(_ id: UUID) {
         history.read(id) { [weak self] record in
             guard let self, self.canShare, !self.waiting else { return }

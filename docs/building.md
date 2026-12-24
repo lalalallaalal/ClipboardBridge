@@ -54,5 +54,5 @@ ditto -c -k --keepParent /tmp/ClipboardBridgeDerivedData/Build/Products/Release/
 
 ## 서명
 
-- **Galaxy**: 나눠 줄 APK는 `android/sign-release.sh`로 배포용 키를 써서 다시 서명합니다. 결과물은 `dist/ClipboardBridge-Galaxy.apk`입니다. 키가 달라지면 이미 설치된 앱을 업데이트할 수 없으므로 키 파일과 비밀번호를 잃어버리지 않게 보관하고, 저장소에는 넣지 않습니다.
+- **Galaxy**: 나눠 줄 APK는 `android/sign-release.sh`로 배포용 키를 써서 다시 서명합니다. 결과물은 `dist/ClipboardBridge-Galaxy.apk`입니다. 비밀번호를 매번 입력하지 않으려면 `android/sign-release.sh --save-password`로 이 Mac의 키체인에 한 번 저장합니다. 키가 달라지면 이미 설치된 앱을 업데이트할 수 없으므로 키 파일과 비밀번호를 잃어버리지 않게 보관하고, 저장소에는 넣지 않습니다.
 - **Mac**: Apple 개발자 계정 없이 임시 서명(ad hoc)만 합니다. 그래서 내려받은 사람이 처음 열 때 **그래도 열기**를 눌러야 합니다. 이 안내를 없애려면 개발자 ID 서명과 Apple 공증이 필요합니다.
