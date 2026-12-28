@@ -95,10 +95,29 @@ final class LanProtocolTests: XCTestCase {
         for bad in badEnds { XCTAssertThrowsError(try ShareFile.End(body: Data(bad))) }
         XCTAssertNoThrow(try LanProtocol.Header(kind: .phoneFilePart, id: 1, length: LanProtocol.maxFilePart))
         XCTAssertEqual(try LanProtocol.Header(kind: .phoneFileEnd, id: 1, length: 9).bytes[4], 15)
-        let badLengths: [(LanProtocol.Kind, Int)] = [(.phoneFile, 20), (.phoneFilePart, 0), (.phoneFilePart, LanProtocol.maxFilePart + 1), (.phoneFileEnd, 8)]
+        XCTAssertEqual(try LanProtocol.Header(kind: .file, id: 1, length: 21).bytes[4], 16)
+        XCTAssertEqual(try LanProtocol.Header(kind: .fileEnd, id: 1, length: 9).bytes[4], 18)
+        XCTAssertEqual(try LanProtocol.Header(kind: .phoneFeatures, id: 0, length: 4).bytes[4], 19)
+        XCTAssertThrowsError(try LanProtocol.Header(kind: .phoneFeatures, id: 1, length: 4))
+        let badLengths: [(LanProtocol.Kind, Int)] = [(.phoneFile, 20), (.phoneFilePart, 0), (.phoneFilePart, LanProtocol.maxFilePart + 1), (.phoneFileEnd, 8),
+            (.file, 20), (.filePart, 0), (.filePart, LanProtocol.maxFilePart + 1), (.fileEnd, 8)]
         for (kind, length) in badLengths {
             XCTAssertThrowsError(try LanProtocol.Header(kind: kind, id: 1, length: length))
         }
+    }
+    /// The same bytes as in the Galaxy tests.
+    func testFileSharedVectorBothWays() throws {
+        let group = try ShareGroup(id: Data([1,2,3,4,5,6,7,8]), total: 2, index: 1)
+        let known = Data([1,2,3,4,5,6,7,8,2,0,1,0, 0,0,0,64,0,0,0,0]) + Data("보고서.pdf".utf8)
+        XCTAssertEqual(try ShareFile(group: group, name: "보고서.pdf", size: ShareFile.maxSize).body, known)
+        XCTAssertEqual(try ShareFile(body: known).size, ShareFile.maxSize)
+        let unknown = try ShareFile(group: group, name: "a", size: nil)
+        XCTAssertEqual(unknown.body, known.prefix(12) + Data(repeating: 255, count: 8) + Data("a".utf8)); XCTAssertNil(try ShareFile(body: unknown.body).size)
+        XCTAssertThrowsError(try ShareFile(group: group, name: "", size: 1)); XCTAssertThrowsError(try ShareFile(group: group, name: "a", size: ShareFile.maxSize + 1))
+        XCTAssertEqual(ShareFile.End(complete: true, size: 5).body, Data([1,5,0,0,0,0,0,0,0]))
+        let digest = Data(repeating: 9, count: 32)
+        XCTAssertEqual(try LanProtocol.receipt(Data([4]) + digest, digest: digest, file: true), ShareFile.notSaved)
+        XCTAssertThrowsError(try LanProtocol.receipt(Data([5]) + digest, digest: digest, file: true))
     }
     func testPhotoGroupSharedVectorAndBounds() throws {
         let body = Data([1,2,3,4,5,6,7,8,10,0,3,0]), group = try ShareGroup(body: body)
@@ -107,7 +126,7 @@ final class LanProtocolTests: XCTestCase {
         XCTAssertThrowsError(try LanProtocol.Header(kind: .phoneGroup, id: 7, length: 13))
         for tail in [[0,0,0,0], [101,0,0,0], [10,0,10,0]] as [[UInt8]] { XCTAssertThrowsError(try ShareGroup(body: body.prefix(8) + Data(tail))) }
         XCTAssertThrowsError(try ShareGroup(body: body.prefix(11)))
-        XCTAssertEqual(LanFeatures.body, Data("CBLFEAT1".utf8) + Data([3,0,0,0]))
+        XCTAssertEqual(LanFeatures.body, Data("CBLFEAT1".utf8) + Data([7,0,0,0]))
         XCTAssertNoThrow(try LanProtocol.Header(kind: .probe, id: 1, length: LanFeatures.body.count))
     }
 }

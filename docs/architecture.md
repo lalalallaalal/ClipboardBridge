@@ -17,6 +17,22 @@ authentication, LAN offer and TLS rules are unchanged, so older versions still c
   permission. A running receiver switches to the new secret in place.
 - Manual entry of a code made on the Galaxy remains as the fallback.
 
+## Files from Mac to Galaxy — 2026-12-28
+
+Files are sent only on an explicit action: dropped on the window, picked in a panel, or
+through the Finder service declared in `Info.plist`. The frames mirror the other direction,
+see [LAN protocol](lan-protocol.md#파일-규칙).
+
+- Mac: `FileSender` (queue, stop, continue) → `FileUpload` (one file, four parts in flight)
+  → `LanClient.sendFile`. `FileReader` reads on its own queue. Text and images keep going
+  out between the parts, so `waiting` does not cover files.
+- Galaxy: `LanServer` hands the frames to `FileInbox` on its own worker, never on the main
+  thread. `ReceivedDownloads` writes a pending MediaStore row and publishes it when the file
+  is complete. No storage permission is needed.
+- `ReceivedNotifier` shows one notification per share. The file name stays off a lock
+  screen that hides sensitive content.
+- The history keeps only the name and size. Opening an entry looks the file up again.
+
 ## Private clipboard items — 2026-12-22
 
 Automatic Mac → Galaxy sending skips items marked `org.nspasteboard.ConcealedType` or

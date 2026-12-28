@@ -186,6 +186,8 @@ final class HistoryStore: ObservableObject {
             catch { self.status = "일부 기록을 저장하지 못했어요. 보내고 받는 데는 문제없어요." }
         }
     }
+    /// Lets a long series of items wait for the encryption to catch up instead of losing records.
+    func afterBacklog() async { if pending >= 4 { await tail?.value } }
     func read(_ id: UUID, completion: @escaping @MainActor (HistoryRecord) -> Void) {
         enqueue { [weak self] in
             guard let self else { return }
@@ -196,7 +198,7 @@ final class HistoryStore: ObservableObject {
     /// One of several photos shared together: a real file for pasting them all, and a normal record. False if the file
     /// could not be written. Waits for the encryption to catch up, so a long series does not lose records.
     func receivePhoto(_ image: ClipboardImage, id: UUID, name: String) async -> Bool {
-        if pending >= 4 { await tail?.value }
+        await afterBacklog()
         record(direction: .toMac, kind: .image, payload: image.data, id: id)
         return await sharedFiles.receive(image.data, id: id, name: name)
     }

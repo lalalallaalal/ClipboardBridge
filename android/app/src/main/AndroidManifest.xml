@@ -71,6 +71,12 @@
             </intent-filter>
         </activity>
         <activity
+            android:name=".sharing.OpenReceivedActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"

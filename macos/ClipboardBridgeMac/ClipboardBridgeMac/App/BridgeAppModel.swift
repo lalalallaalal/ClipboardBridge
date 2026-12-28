@@ -3,6 +3,30 @@ import Combine
 import ServiceManagement
 import SwiftUI
 
+/// Takes files anywhere in the window. The app's own pictures are left out: they came from the phone or went there already.
+private final class FileDropWindow: NSWindow, NSDraggingDestination {
+    var targeted: (Bool) -> Void = { _ in }
+    var dropped: ([URL]) -> Void = { _ in }
+    private func urls(_ drag: NSDraggingInfo) -> [URL] {
+        guard drag.draggingSource == nil, attachedSheet == nil else { return [] }
+        return drag.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+    func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let accepted = !urls(sender).isEmpty
+        targeted(accepted)
+        return accepted ? .copy : []
+    }
+    func draggingExited(_ sender: NSDraggingInfo?) { targeted(false) }
+    func draggingEnded(_ sender: NSDraggingInfo) { targeted(false) }
+    func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let files = urls(sender)
+        guard !files.isEmpty else { return false }
+        // Finder waits for the answer, so the window comes up afterwards.
+        DispatchQueue.main.async { [dropped] in dropped(files) }
+        return true
+    }
+}
+
 @MainActor
 final class BridgeAppModel: ObservableObject {
     let ble = BLECentralManager()
@@ -14,11 +38,17 @@ final class BridgeAppModel: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var started = false
     private var settingsWindow: NSWindow?
+    @Published private(set) var dropTargeted = false
+    /// Changes when the page that shows the files on their way should come up.
+    @Published private(set) var fileRequests = 0
 
     func showSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 760),
+            let window = FileDropWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 760),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            window.registerForDraggedTypes([.fileURL])
+            window.targeted = { [weak self] in self?.dropTargeted = $0 }
+            window.dropped = { [weak self] in self?.sendFiles($0) }
             window.title = "ClipboardBridge"
             window.appearance = NSAppearance(named: .aqua)
             window.identifier = NSUserInterfaceItemIdentifier("ClipboardBridge.settings")
@@ -78,6 +108,19 @@ final class BridgeAppModel: ObservableObject {
             }
             loginBusy = false
         }
+    }
+    /// Only for files the user has dropped, picked or sent from the Finder menu. Copying a file never sends it.
+    func sendFiles(_ urls: [URL]) {
+        showSettings(); fileRequests += 1
+        ble.fileSender.send(urls)
+    }
+    func pickFiles() {
+        showSettings()
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
+        panel.message = "Galaxy로 보낼 파일을 골라 주세요. 하나에 1GB까지, 한 번에 100개까지 보낼 수 있어요."
+        panel.prompt = "보내기"
+        if panel.runModal() == .OK { sendFiles(panel.urls) }
     }
     /// Makes the standard folder if no file has arrived yet, so there is always something to show.
     func openReceivedFolder() {

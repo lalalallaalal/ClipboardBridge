@@ -4,13 +4,13 @@
 
 **Mac에서 복사하고 Galaxy에서 바로 붙여넣으세요. 반대로도 됩니다.**
 
-ClipboardBridge는 Mac과 Galaxy 휴대폰 사이에서 텍스트와 이미지를 주고받고, 휴대폰의 파일을 Mac으로 보내는 앱입니다. 계정도, 중간 서버도 없습니다. 두 기기가 서로를 직접 확인하고 암호화해서 보냅니다.
+ClipboardBridge는 Mac과 Galaxy 휴대폰 사이에서 텍스트, 이미지, 파일을 주고받는 앱입니다. 계정도, 중간 서버도 없습니다. 두 기기가 서로를 직접 확인하고 암호화해서 보냅니다.
 
 > *Copy on your Mac, paste on your Galaxy phone, and the other way round. No account and no relay server: the two devices authenticate each other over Bluetooth and transfer over your local network with TLS 1.3. The app and the documentation are in Korean.*
 
 ## 할 수 있는 것
 
-- **Mac → Galaxy**: Mac에서 텍스트나 이미지를 복사하면 휴대폰에서 바로 붙여넣을 수 있습니다.
+- **Mac → Galaxy**: Mac에서 텍스트나 이미지를 복사하면 휴대폰에서 바로 붙여넣을 수 있습니다. 파일은 창에 끌어다 놓거나 Finder에서 오른쪽 클릭해 보냅니다.
 - **Galaxy → Mac**: 화면을 캡처하거나 사진을 찍으면 Mac에서 바로 붙여넣을 수 있습니다. 공유 메뉴와 빠른 설정 버튼으로 보낼 수도 있고, 공유 메뉴에서는 사진, 동영상, 문서 같은 파일을 여러 개 골라 한 번에 보낼 수 있습니다.
 - **QR로 한 번만 연결**: Mac에 표시된 QR을 휴대폰으로 스캔하면 끝입니다. 다음부터는 자동으로 연결됩니다.
 - **공유 기록**: 주고받은 내용을 7일 동안 각 기기에 암호화해 보관합니다. 다시 복사하거나 보내고, 이미지는 파일로 저장할 수 있습니다. Mac에서는 앨범으로 모아 보면서 여러 장을 한꺼번에 저장하거나 다른 앱으로 끌어다 놓을 수 있습니다.
@@ -57,7 +57,7 @@ ClipboardBridge는 Mac과 Galaxy 휴대폰 사이에서 텍스트와 이미지�
 - 두 기기가 서로 다른 네트워크에 있으면 텍스트만 블루투스로 보낼 수 있습니다.
 - 휴대폰 하나는 연결 정보를 하나만 가집니다. 다른 Mac과 연결하면 이전 Mac과의 연결은 끊깁니다.
 - 텍스트는 한 번에 64KB(한글 약 2만 자)까지 보냅니다. 큰 이미지는 자동으로 줄여서 보냅니다. 파일은 하나에 1GB까지, 원본 그대로 보냅니다.
-- 파일은 아직 Galaxy에서 Mac으로만 보낼 수 있습니다.
+- 폴더는 보낼 수 없습니다. 압축해서 보내 주세요.
 
 ## 문서
 

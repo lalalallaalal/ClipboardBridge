@@ -2,6 +2,8 @@ package com.lala.clipboardbridge.ble
 
 import com.lala.clipboardbridge.history.*
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.*
@@ -45,7 +47,10 @@ import com.lala.clipboardbridge.protocol.SecureProtocol
 import com.lala.clipboardbridge.protocol.SecureSession
 import com.lala.clipboardbridge.protocol.SecureOutbox
 import com.lala.clipboardbridge.security.PairingStore
+import com.lala.clipboardbridge.sharing.FileInbox
 import com.lala.clipboardbridge.sharing.FileUpload
+import com.lala.clipboardbridge.sharing.ReceivedDownloads
+import com.lala.clipboardbridge.sharing.ReceivedNotifier
 import com.lala.clipboardbridge.protocol.GattPeerGate
 import com.lala.clipboardbridge.protocol.IncomingClipboard
 import com.lala.clipboardbridge.protocol.ReceiverFailure
@@ -64,6 +69,9 @@ data class PeripheralState(
     val receivedBytes: Int = 0,
     val receivedKind: String = "텍스트",
     val incomingImageProgress: Float? = null,
+    val incomingFile: String? = null,
+    val incomingFileProgress: Float = 0f,
+    val fileStatus: String = "",
     val progress: Float = 0f,
     val waiting: Boolean = false,
     val phoneSending: Boolean = false,
@@ -115,7 +123,52 @@ class BlePeripheralManager(private val context: Context) {
                 state = state.copy(receivedBytes = 0)
             }
             state = state.copy(lanConnected = connected, lanStatus = message)
-        }, offerChanged = { offer -> currentLanOffer = offer; publishLanOffer() }, payload = ::receiveLan, diagnostic = { message -> state = state.copy(lanDiagnostic = message) })
+        }, offerChanged = { offer -> currentLanOffer = offer; publishLanOffer() }, payload = ::receiveLan, diagnostic = { message -> state = state.copy(lanDiagnostic = message) },
+            files = inbox)
+    }
+    private val notifier = ReceivedNotifier(context)
+    private val inbox by lazy {
+        val downloads = ReceivedDownloads(context)
+        Thread({ downloads.removeLeftover() }, "ClipboardBridge-Leftover").apply { isDaemon = true }.start()
+        // Called on the LAN worker. Many small files must not outrun the encryption of the history.
+        FileInbox(downloads) { event ->
+            main.post { fileEvent(event) }
+            if (event is FileInbox.Event.Stored) {
+                val recorded = CountDownLatch(1)
+                main.post { history.afterBacklog(recorded::countDown) }
+                recorded.await(5, TimeUnit.SECONDS)
+            }
+        }
+    }
+    private var receiving = false
+    private fun fileEvent(event: FileInbox.Event) {
+        when (event) {
+            is FileInbox.Event.Progress -> {
+                receiving = true; keepAwake()
+                val size = event.file.size
+                val progress = if (size != null && size > 0) (event.bytes.toFloat() / size).coerceIn(0f, 1f) else 0f
+                // A large file arrives in hundreds of parts. The screen does not need more than a hundred steps.
+                if (event.bytes > 0 && size != null && (progress * 100).toInt() == (state.incomingFileProgress * 100).toInt()) return
+                val position = if (event.file.group.total > 1) " (${event.file.group.index + 1}/${event.file.group.total})" else ""
+                val amount = (if (size != null) "${sizeText(size.toInt())} 중 " else "") + sizeText(event.bytes.toInt())
+                state = state.copy(incomingFile = "Mac에서 파일을 받고 있어요$position · $amount", incomingFileProgress = progress)
+            }
+            is FileInbox.Event.Stored -> {
+                history.record(HistoryDirection.TO_PHONE, HistoryKind.FILE, HistoryFile(event.saved.name, event.bytes).body())
+                notifier.stored(event.file, event.saved, event.bytes)
+                state = state.copy(received = state.received + 1)
+                fileEnded("받은 파일은 다운로드 › ClipboardBridge에 있어요.")
+            }
+            is FileInbox.Event.Stopped -> fileEnded(when (event.reason) {
+                FileInbox.Reason.CANCELLED -> "Mac에서 파일 보내기를 멈췄어요."
+                FileInbox.Reason.LOST -> "연결이 끊겨 파일을 다 받지 못했어요."
+                FileInbox.Reason.NOT_SAVED -> "파일을 저장하지 못했어요. 휴대폰의 저장 공간을 확인해 주세요."
+            })
+        }
+    }
+    private fun fileEnded(message: String) {
+        receiving = false; releaseAwake()
+        state = state.copy(incomingFile = null, incomingFileProgress = 0f, fileStatus = message)
     }
     fun hasLanPermission() = lan.hasPermission()
     fun retryLan() { if (state.receiverRunning) lan.start() }
@@ -345,7 +398,8 @@ class BlePeripheralManager(private val context: Context) {
         context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ClipboardBridge:share")
             .apply { setReferenceCounted(false) }
     }
-    fun keepAwake() { if (sharing) awake.acquire(60_000) }
+    fun keepAwake() { if (sharing || receiving) awake.acquire(60_000) }
+    private fun releaseAwake() { if (!sharing && !receiving && awake.isHeld) awake.release() }
     /** Reserves the link until [endShare], so nothing else is sent between items that belong together. */
     fun beginShare(): Boolean {
         if (!state.lanConnected || state.waiting) return false
@@ -382,7 +436,7 @@ class BlePeripheralManager(private val context: Context) {
     }
     fun endShare(message: String) {
         if (!sharing) return
-        sharing = false; if (awake.isHeld) awake.release()
+        sharing = false; releaseAwake()
         state = state.copy(phoneSending = false, waiting = session?.waitingForContent == true, delivery = message)
     }
     private fun sendPhoneItem(kind: Int, bytes: ByteArray) {

@@ -13,7 +13,13 @@ final class BridgeAppDelegate: NSObject, NSApplicationDelegate {
     let model = BridgeAppModel()
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.start()
+        NSApp.servicesProvider = self
         if !model.ble.autoConnectionEnabled || !model.ble.hasPairing { model.showSettings() }
+    }
+    /// The Finder menu item "Galaxy로 보내기", declared in Info.plist.
+    @objc func sendToGalaxy(_ pasteboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        let files = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if !files.isEmpty { model.sendFiles(files) }
     }
     func applicationWillTerminate(_ notification: Notification) { model.shutdown() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -45,6 +51,7 @@ private struct BridgeMenu: View {
         Button("연결 끄기") { ble.stop() }
         Divider()
         Button("ClipboardBridge 열기", action: model.showSettings)
+        Button("파일 보내기…", action: model.pickFiles).disabled(!ble.lanReady)
         Button("받은 파일 폴더 열기", action: model.openReceivedFolder)
         Toggle("Mac을 켜면 자동으로 실행", isOn: Binding(get: { model.launchAtLogin }, set: model.setLaunchAtLogin))
             .disabled(model.loginBusy)

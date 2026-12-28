@@ -4,10 +4,11 @@ import Security
 import CryptoKit
 
 @MainActor
-final class LanClient {
+final class LanClient: FileLink {
     struct Delivery { let seconds: TimeInterval; let copyStatus: UInt8 }
     private struct Pending {
         let id: UInt32
+        let kind: LanProtocol.Kind
         let digest: Data
         let started: TimeInterval
         let completion: (Result<Delivery, Error>) -> Void
@@ -30,7 +31,14 @@ final class LanClient {
     var onChange: (() -> Void)?
     private var connection: NWConnection?
     private var offer: LanOffer?
-    private var pending: Pending?
+    /// In the order they were sent, which is also the order of the answers. Text or a picture may go between the parts of
+    /// a file, so copying keeps working while a large file is on its way.
+    private var pending: [Pending] = []
+    private var phoneFeatures: Int?
+    private var connectedAt: TimeInterval = 0
+    var acceptsFiles: Bool { ready && (phoneFeatures ?? 0) & LanFeatures.phoneFiles != 0 }
+    /// Older phones never answer, so silence counts as an answer after a moment.
+    var featuresSettled: Bool { phoneFeatures != nil || now - connectedAt > 1.5 }
     private var helloSent = false
     private var nextID: UInt32 = 1
     private var epoch = 0
@@ -96,24 +104,38 @@ final class LanClient {
         epoch += 1
         timeout?.cancel(); timeout = nil; heartbeat?.cancel(); heartbeat = nil
         connection?.stateUpdateHandler = nil; connection?.cancel(); connection = nil
-        let old = pending; pending = nil
+        let old = pending; pending = []; phoneFeatures = nil
         incomingTask?.cancel(); incomingTask = nil; incomingID = 1; incomingGroup = nil; announcement = nil
         ready = false; sending = false; progress = 0; status = reason
         nextID = 1; helloSent = false
-        old?.completion(.failure(SecureProtocol.Failure.notReady))
+        for item in old { item.completion(.failure(SecureProtocol.Failure.notReady)) }
         onPhoneEnded?()
         onChange?()
     }
     @discardableResult
     func send(kind: LanProtocol.Kind, bytes: Data, completion: @escaping (Result<Delivery, Error>) -> Void) -> Bool {
-        guard ready, !sending, pending == nil, nextID < UInt32.max,
+        guard ready, !sending, nextID < UInt32.max,
               [.probe, .image, .text].contains(kind),
               (try? LanProtocol.Header(kind: kind, id: nextID, length: bytes.count)) != nil else { return false }
-        let id = nextID; nextID += 1
-        pending = Pending(id: id, digest: SecureProtocol.hash(bytes), started: now, completion: completion)
+        enqueue(kind, digest: SecureProtocol.hash(bytes), completion)
         sending = true; progress = 0; status = "고속 연결로 보내고 있어요."; onChange?()
-        write(kind: kind, id: id, bytes: bytes, attempt: epoch)
+        write(kind: kind, id: nextID - 1, bytes: bytes, attempt: epoch)
         setDeadline(seconds: 30, attempt: epoch)
+        return true
+    }
+    private func enqueue(_ kind: LanProtocol.Kind, digest: Data, _ completion: @escaping (Result<Delivery, Error>) -> Void) {
+        pending.append(Pending(id: nextID, kind: kind, digest: digest, started: now, completion: completion))
+        nextID += 1
+    }
+    /// One step of a file. Several parts may be on their way, so waiting for each answer does not slow a large file down.
+    func sendFile(_ kind: LanProtocol.Kind, _ part: FileUpload.Part, completion: @escaping (UInt8?) -> Void) -> Bool {
+        let files = pending.filter { $0.kind.isOutgoingFile }
+        guard ready, kind.isOutgoingFile, nextID < UInt32.max,
+              files.allSatisfy({ $0.kind == .filePart }), kind == .filePart ? files.count < FileUpload.window : kind == .fileEnd || files.isEmpty,
+              (try? LanProtocol.Header(kind: kind, id: nextID, length: part.bytes.count)) != nil else { return false }
+        if pending.isEmpty { setDeadline(seconds: 30, attempt: epoch) }
+        enqueue(kind, digest: part.digest) { completion((try? $0.get())?.copyStatus) }
+        write(kind: kind, id: nextID - 1, bytes: part.bytes, attempt: epoch)
         return true
     }
     /// Quiet: the phone answers in order, so the user's own sending does not have to wait for this.
@@ -142,7 +164,7 @@ final class LanClient {
                 do {
                     guard error == nil, let bytes, bytes.count == 13 else { throw SecureProtocol.Failure.invalid }
                     let header = try LanProtocol.Header(bytes: bytes)
-                    guard self.ready ? ([.receipt, .pong] + Self.phoneItems).contains(header.kind) : header.kind == .welcome else { throw SecureProtocol.Failure.invalid }
+                    guard self.ready ? ([.receipt, .pong, .phoneFeatures] + Self.phoneItems).contains(header.kind) : header.kind == .welcome else { throw SecureProtocol.Failure.invalid }
                     if Self.phoneItems.contains(header.kind) {
                         guard self.offer?.supportsPhoneSending == true, UInt64(header.id) == self.incomingID,
                               self.incomingGroup == nil || header.kind == .phoneImage else { throw SecureProtocol.Failure.invalid }
@@ -167,7 +189,7 @@ final class LanClient {
         lastResponse = now
         switch header.kind {
         case .welcome:
-            timeout?.cancel(); ready = true; diagnostic = ""; status = "고속 연결됐어요."; announceFeatures(attempt); onChange?()
+            timeout?.cancel(); ready = true; connectedAt = now; diagnostic = ""; status = "고속 연결됐어요."; announceFeatures(attempt); onChange?()
             heartbeat = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(25)) } catch { return }
@@ -195,15 +217,20 @@ final class LanClient {
             }
             return
         case .pong: break
+        case .phoneFeatures: phoneFeatures = SecureProtocol.read32(body, 0); onChange?()
         case .receipt where header.id == announcement:
             _ = try LanProtocol.receipt(body, digest: SecureProtocol.hash(LanFeatures.body))
             announcement = nil
         case .receipt:
-            guard let item = pending, item.id == header.id else { throw SecureProtocol.Failure.invalid }
-            let copyStatus = try LanProtocol.receipt(body, digest: item.digest)
-            pending = nil; timeout?.cancel(); sending = false; progress = 1; status = "고속 연결됐어요."
+            guard let item = pending.first, item.id == header.id else { throw SecureProtocol.Failure.invalid }
+            let copyStatus = try LanProtocol.receipt(body, digest: item.digest, file: item.kind.isOutgoingFile)
+            pending.removeFirst(); timeout?.cancel()
+            if !pending.isEmpty { setDeadline(seconds: 30, attempt: attempt) }
+            // The screen does not have to follow every part of a file.
+            if !item.kind.isOutgoingFile { sending = false; progress = 1; status = "고속 연결됐어요." }
             item.completion(.success(Delivery(seconds: now - item.started, copyStatus: copyStatus)))
-            onChange?()
+            guard epoch == attempt else { return }
+            if !item.kind.isOutgoingFile { onChange?() }
         default: throw SecureProtocol.Failure.invalid
         }
         receiveHeader(attempt)

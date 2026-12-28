@@ -73,10 +73,16 @@ class LanProtocolTest {
         assertNull(ShareFile.decode(unknown).size); assertArrayEquals(unknown, ShareFile.decode(unknown).body())
         for (bad in listOf(position + byteArrayOf(1, 0, 0, 64, 0, 0, 0, 0, 97), position + ByteArray(8), position + ByteArray(8) + byteArrayOf(-1),
             position + ByteArray(8) + ByteArray(256) { 97 })) assertThrows(IllegalArgumentException::class.java) { ShareFile.decode(bad) }
-        assertArrayEquals(byteArrayOf(1, 5, 0, 0, 0, 0, 0, 0, 0), ShareFile.end(true, 5))
+        val end = byteArrayOf(1, 5, 0, 0, 0, 0, 0, 0, 0)
+        assertArrayEquals(end, ShareFile.end(true, 5)); assertEquals(ShareFile.End(true, 5), ShareFile.decodeEnd(end))
+        for (bad in listOf(byteArrayOf(2) + end.drop(1), end.copyOf(8), byteArrayOf(1, 1, 0, 0, 64, 0, 0, 0, 0), byteArrayOf(1) + ByteArray(8) { -1 }))
+            assertThrows(IllegalArgumentException::class.java) { ShareFile.decodeEnd(bad) }
+        assertEquals(listOf(16, 18), listOf(LanProtocol.Header(LanProtocol.FILE, 1, 21), LanProtocol.Header(LanProtocol.FILE_END, 1, 9)).map { it.bytes()[4].toInt() })
+        assertEquals(19, LanProtocol.Header(LanProtocol.PHONE_FEATURES, 0, LanFeatures.PHONE_BODY.size).bytes()[4].toInt())
         LanProtocol.Header(LanProtocol.PHONE_FILE_PART, 1, LanProtocol.MAX_FILE_PART)
         for ((kind, length) in listOf(LanProtocol.PHONE_FILE to 20, LanProtocol.PHONE_FILE_PART to 0,
-            LanProtocol.PHONE_FILE_PART to LanProtocol.MAX_FILE_PART + 1, LanProtocol.PHONE_FILE_END to 8)) {
+            LanProtocol.PHONE_FILE_PART to LanProtocol.MAX_FILE_PART + 1, LanProtocol.PHONE_FILE_END to 8, LanProtocol.FILE to 20,
+            LanProtocol.FILE_PART to 0, LanProtocol.FILE_PART to LanProtocol.MAX_FILE_PART + 1, LanProtocol.FILE_END to 8, LanProtocol.PHONE_FEATURES to 4)) {
             assertThrows(IllegalArgumentException::class.java) { LanProtocol.Header(kind, 1, length) }
         }
     }

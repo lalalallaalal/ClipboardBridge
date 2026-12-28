@@ -2,6 +2,7 @@ package com.lala.clipboardbridge.history
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -36,6 +37,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lala.clipboardbridge.ui.BridgeCard
 import com.lala.clipboardbridge.protocol.sizeText
+import com.lala.clipboardbridge.sharing.ReceivedDownloads
 import com.lala.clipboardbridge.ui.SettingSwitch
 import com.lala.clipboardbridge.ui.theme.BridgeMintWash
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +59,11 @@ fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Bool
     val saveImage: (UUID) -> Unit = { id ->
         history.saveImage(id) { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
     }
+    val withFile: (HistorySummary, (Uri) -> Unit) -> Unit = { row, action ->
+        val uri = ReceivedDownloads.find(context, row.preview, row.bytes.toLong())
+        if (uri != null) action(uri)
+        else Toast.makeText(context, "파일을 옮겼거나 지워서 찾을 수 없어요.", Toast.LENGTH_SHORT).show()
+    }
     val zone = ZoneId.systemDefault()
     val groups = remember(history.entries) {
         history.entries.groupBy { Instant.ofEpochMilli(it.timestamp).atZone(zone).toLocalDate() }
@@ -77,7 +84,7 @@ fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Bool
                     BridgeCard {
                         SettingSwitch("공유 기록 보관", "최근 7일, 100개까지(전체 128MB)",
                             history.enabled, onChange = history::updateEnabled)
-                        Text("이 앱으로 주고받은 내용만 이 휴대폰에 암호화해서 저장해요. 파일은 이름과 크기만 남겨요.", style = MaterialTheme.typography.bodySmall)
+                        Text("이 앱으로 주고받은 내용만 이 휴대폰에 암호화해서 저장해요. 파일은 이름과 크기만 남기고, 받은 파일은 다운로드 › ClipboardBridge에 있어요.", style = MaterialTheme.typography.bodySmall)
                         Text(history.status, style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { confirmClear = true }) { Text("전체 삭제") }
                     }
@@ -96,6 +103,8 @@ fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Bool
             items(rows, key = { it.id.toString() }, contentType = { it.kind }) { row ->
                 HistoryRow(row, zone, canSend = if (row.kind == HistoryKind.IMAGE) canResendImage else canResend,
                     onOpen = { selectedImage = row.id }, onCopy = { onCopy(row.id) }, onSave = { saveImage(row.id) },
+                    onOpenFile = { withFile(row) { ReceivedDownloads.open(context, it) } },
+                    onShareFile = { withFile(row) { ReceivedDownloads.share(context, it) } },
                     onResend = { onResend(row.id) }, onDelete = { history.delete(row.id) },
                     modifier = Modifier.widthIn(max = 680.dp).animateItem())
             }
@@ -113,7 +122,7 @@ fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Bool
 
 @Composable
 private fun HistoryRow(row: HistorySummary, zone: ZoneId, canSend: Boolean, onOpen: () -> Unit, onCopy: () -> Unit,
-    onSave: () -> Unit, onResend: () -> Unit, onDelete: () -> Unit, modifier: Modifier) {
+    onSave: () -> Unit, onOpenFile: () -> Unit, onShareFile: () -> Unit, onResend: () -> Unit, onDelete: () -> Unit, modifier: Modifier) {
     Card(modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val time = Instant.ofEpochMilli(row.timestamp).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm:ss"))
@@ -130,6 +139,11 @@ private fun HistoryRow(row: HistorySummary, zone: ZoneId, canSend: Boolean, onOp
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (row.kind != HistoryKind.FILE) Button(onClick = onCopy) { Text("복사") }
                 if (row.kind == HistoryKind.IMAGE) OutlinedButton(onClick = onSave) { Text("저장") }
+                // Files that went to the Mac came from another app, so there is nothing of them here.
+                if (row.kind == HistoryKind.FILE && row.direction == HistoryDirection.TO_PHONE) {
+                    Button(onClick = onOpenFile) { Text("열기") }
+                    OutlinedButton(onClick = onShareFile) { Text("공유") }
+                }
                 if (row.kind != HistoryKind.FILE) OutlinedButton(onClick = onResend, enabled = canSend) { Text("다시 보내기") }
                 TextButton(onClick = onDelete) { Text("삭제") }
             }

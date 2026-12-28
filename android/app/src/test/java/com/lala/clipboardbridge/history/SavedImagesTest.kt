@@ -15,6 +15,7 @@ class SavedImagesTest {
         assertTrue(SavedImages.inAlbum("Pictures/ClipboardBridge/"))
         assertTrue(SavedImages.inAlbum("Pictures/ClipboardBridge"))
         assertTrue(SavedImages.inAlbum("pictures/clipboardbridge/"))
+        assertTrue(SavedImages.inAlbum("Download/ClipboardBridge/")) // Pictures the Mac sent as files.
     }
     @Test fun cameraDownloadsScreenshotsAndUnknownFoldersStayEligibleForAutoSend() {
         assertFalse(SavedImages.inAlbum(null))
@@ -22,6 +23,7 @@ class SavedImagesTest {
         assertFalse(SavedImages.inAlbum("DCIM/Camera/"))
         assertFalse(SavedImages.inAlbum("DCIM/Screenshots/"))
         assertFalse(SavedImages.inAlbum("Download/"))
+        assertFalse(SavedImages.inAlbum("Download/Other/"))
         assertFalse(SavedImages.inAlbum("Pictures/"))
         assertFalse(SavedImages.inAlbum("Pictures/ClipboardBridge/Other/"))
         assertFalse(SavedImages.inAlbum("Pictures/ClipboardBridge2/"))

@@ -56,12 +56,21 @@ final class BLECentralManager: NSObject, ObservableObject {
     private var incomingFile: IncomingFile?
     private var pendingHistoryText: String?
     private let lan = LanClient()
+    let fileSender: FileSender
     private var lanWired = false
     private var benchmarkTask: Task<Void, Never>?
     private var clipboardDetectedAt: TimeInterval?
     /// Tests pass their own history and pasteboard, so they never touch the user's.
     init(history: HistoryStore? = nil, board: NSPasteboard = .general, folder: ReceivedFolder? = nil) {
         self.history = history ?? HistoryStore(); self.board = board; receivedFolder = folder ?? ReceivedFolder()
+        fileSender = FileSender(link: lan)
+        super.init()
+        fileSender.delivered = { [weak self] name, size in
+            guard let self else { return }
+            self.sent += 1; self.delivered += 1
+            await self.history.afterBacklog()
+            self.history.record(direction: .toPhone, kind: .file, payload: HistoryFile(name: name, size: size).body)
+        }
     }
     var canShare: Bool { authenticated || lanReady }
     @Published private(set) var waiting = false

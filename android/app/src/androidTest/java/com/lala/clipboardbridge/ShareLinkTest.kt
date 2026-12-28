@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.lala.clipboardbridge.lan.FileSink
 import com.lala.clipboardbridge.lan.LanServer
 import com.lala.clipboardbridge.protocol.LanFeatures
 import com.lala.clipboardbridge.protocol.LanOffer
@@ -40,12 +41,12 @@ class ShareLinkTest {
 
     private fun <T> onMain(block: () -> T): T =
         FutureTask(Callable { block() }).also { main.post(it) }.get(5, TimeUnit.SECONDS)
-    private fun connect(): Pair<LanServer, SSLSocket> {
+    private fun connect(files: FileSink? = null): Pair<LanServer, SSLSocket> {
         val lan = onMain {
             LanServer(InstrumentationRegistry.getInstrumentation().targetContext,
                 stateChanged = { ready, _ -> if (ready) connected.add(true) },
                 offerChanged = { offer -> if (offer != null) offers.add(offer) },
-                payload = { _, _ -> 0 }, diagnostic = { }).also { it.start(); server = it }
+                payload = { _, _ -> 0 }, diagnostic = { }, files = files).also { it.start(); server = it }
         }
         val offer = offers.poll(10, TimeUnit.SECONDS)
         assumeNotNull(offer)
@@ -108,6 +109,24 @@ class ShareLinkTest {
         assertTrue(offer(5)); assertTrue(offer(6))
         socket.close() // Whatever is still on its way ends as lost.
         assertEquals(-1, results.poll(10, TimeUnit.SECONDS)); assertEquals(-1, results.poll(5, TimeUnit.SECONDS))
+    }
+    @Test fun filesFromTheMacReachTheSinkInOrderAndTheEndOfTheLinkIsReported() {
+        val steps = LinkedBlockingQueue<Pair<Int, Int>>()
+        val (_, socket) = connect(object : FileSink {
+            override fun receive(kind: Int, bytes: ByteArray): Int { steps.add(kind to bytes.size); return if (bytes.size == 5) 4 else 0 }
+            override fun linkEnded() { steps.add(0 to 0) }
+        })
+        val input = DataInputStream(socket.inputStream); val answers = setOf(LanProtocol.RECEIPT, LanProtocol.PHONE_FEATURES)
+        // A Mac that does not know the answer must not get it.
+        send(socket, LanProtocol.PROBE, 1, LanFeatures.body(LanFeatures.PHOTO_GROUPS or LanFeatures.FILES))
+        send(socket, LanProtocol.PROBE, 2, LanFeatures.body(LanFeatures.ASKS_PHONE))
+        assertEquals(listOf(1L, 2L), List(2) { LanProtocol.read(input, answers).first.id })
+        assertArrayEquals(LanFeatures.PHONE_BODY, LanProtocol.read(input, setOf(LanProtocol.PHONE_FEATURES)).second)
+        for ((index, size) in listOf(4, 5).withIndex()) send(socket, LanProtocol.FILE_PART, 3L + index, ByteArray(size))
+        send(socket, LanProtocol.TEXT, 5, byteArrayOf(97)) // Copying goes on between the parts.
+        assertEquals(listOf(0, 4, 0), List(3) { LanProtocol.read(input, answers).second[0].toInt() })
+        socket.close()
+        assertEquals(listOf(LanProtocol.FILE_PART to 4, LanProtocol.FILE_PART to 5, 0 to 0), List(3) { steps.poll(10, TimeUnit.SECONDS) })
     }
     @Test fun anOlderMacGetsOnlyThePhoto() {
         val (lan, socket) = connect()

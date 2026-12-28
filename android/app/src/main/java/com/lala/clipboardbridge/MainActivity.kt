@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.graphics.drawable.Icon
 import com.lala.clipboardbridge.sharing.ClipboardSendTileService
 import com.lala.clipboardbridge.sharing.QuickSendActivity
+import com.lala.clipboardbridge.sharing.ReceivedDownloads
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
@@ -238,6 +239,14 @@ class MainActivity : ComponentActivity() {
             state.incomingImageProgress?.let { value ->
                 Text("이미지 받는 중", style = MaterialTheme.typography.bodySmall)
                 LinearProgressIndicator(progress = { value }, modifier = Modifier.fillMaxWidth())
+            }
+            state.incomingFile?.let { message ->
+                Text(message, style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(progress = { state.incomingFileProgress }, modifier = Modifier.fillMaxWidth())
+            }
+            if (state.incomingFile == null && state.fileStatus.isNotEmpty()) {
+                Text(state.fileStatus, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { ReceivedDownloads.open(this@MainActivity, null) }) { Text("다운로드 열기") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("보냄 " + state.delivered, style = MaterialTheme.typography.labelLarge)

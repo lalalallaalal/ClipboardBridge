@@ -75,12 +75,16 @@ struct HistoryView: View {
                                             Text(row.preview).lineLimit(3).textSelection(.enabled)
                                         }
                                         HStack {
-                                            Button("복사") { ble.copyHistory(row.id) }
+                                            // Of a file sent from this Mac only the name is known, not where it was.
+                                            let sentFile = row.kind == .file && row.direction == .toPhone
+                                            if !sentFile { Button("복사") { ble.copyHistory(row.id) } }
                                             if row.kind == .image {
                                                 Button("저장") { HistoryImageExport.run(row.id, from: history) }
                                                     .help("이미지를 파일로 저장")
                                             }
-                                            if row.kind == .file {
+                                            if sentFile {
+                                                Text("Galaxy의 다운로드 › ClipboardBridge에 있어요.").font(.caption).foregroundStyle(.secondary)
+                                            } else if row.kind == .file {
                                                 Button("Finder에서 보기") { ble.revealHistoryFile(row) }
                                             } else {
                                                 Button("다시 보내기") { ble.resendHistory(row.id) }
@@ -88,7 +92,7 @@ struct HistoryView: View {
                                             }
                                             Spacer()
                                             Button("삭제", role: .destructive) { history.delete(row.id) }
-                                                .help(row.kind == .file ? "기록만 지워요. 받은 파일은 그대로 있어요" : "")
+                                                .help(row.kind == .file ? "기록만 지워요. 파일은 그대로 있어요" : "")
                                         }
                                     }.frame(maxWidth: .infinity, alignment: .leading)
                                 }

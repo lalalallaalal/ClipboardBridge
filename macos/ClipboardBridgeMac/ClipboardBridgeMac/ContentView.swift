@@ -72,6 +72,34 @@ private struct ReceivedFolderCard: View {
     }
 }
 
+/// Files go to the phone only when the user drops or picks them here.
+private struct FileSendCard: View {
+    @ObservedObject var sender: FileSender
+    let connected: Bool
+    let pick: () -> Void
+    var body: some View {
+        BridgeCard {
+            HStack {
+                Text("파일 보내기").font(.headline)
+                Spacer()
+                Text("하나에 1GB까지 · 한 번에 100개까지").font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 12) {
+                switch sender.phase {
+                case .idle, .sending: Button(action: pick) { Label("파일 고르기", systemImage: "doc.badge.plus") }.disabled(!connected)
+                case .paused:
+                    Button("이어서 보내기", action: sender.resume).buttonStyle(.borderedProminent).disabled(!connected)
+                    Button("그만두기", action: sender.dismiss)
+                }
+                if sender.phase == .sending { Button("멈추기", action: sender.stop) }
+            }.controlSize(.large)
+            if sender.phase == .sending { ProgressView(value: sender.progress) }
+            Text(sender.message.isEmpty ? "파일을 이 창에 끌어다 놓아도 돼요. Finder에서는 파일을 오른쪽 클릭하고 ‘Galaxy로 보내기’를 고르세요. ‘서비스’ 안에 있을 수도 있어요." : sender.message)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).monospacedDigit()
+        }
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var model: BridgeAppModel
     @ObservedObject var ble: BLECentralManager
@@ -113,7 +141,16 @@ struct ContentView: View {
         .frame(minWidth: 600, minHeight: 640)
         .background(BridgeStyle.canvas).foregroundStyle(BridgeStyle.ink)
         .tint(BridgeStyle.mint).preferredColorScheme(.light)
+        .overlay {
+            if model.dropTargeted {
+                RoundedRectangle(cornerRadius: 14).strokeBorder(BridgeStyle.mint, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+                    .background(BridgeStyle.wash.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+                    .overlay { Label("여기에 놓으면 Galaxy로 보내요", systemImage: "arrow.down.doc").font(.title2.bold()).foregroundStyle(BridgeStyle.mint) }
+                    .padding(10).allowsHitTesting(false)
+            }
+        }
         .task { ble.loadPairing(); model.refreshLoginStatus() }
+        .onChange(of: model.fileRequests) { _, _ in page = 0 }
         .onChange(of: page) { _, _ in revealCode = false; ble.cancelQRPairing() }
         .onChange(of: ble.pairedByQR) { _, _ in
             code = ""; revealCode = false; editPairing = false; manualCode = false; saveFailed = false; page = 0
@@ -202,6 +239,7 @@ struct ContentView: View {
             }.font(.callout).foregroundStyle(.secondary)
             if ble.delivery != "—" { Text(ble.delivery).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
         }
+        FileSendCard(sender: ble.fileSender, connected: ble.lanReady, pick: model.pickFiles)
         Text("창을 닫아도 계속 주고받을 수 있어요. Galaxy 앱 설정에서 ‘항상 연결 유지’를 켜 두면 더 편해요.")
             .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
     }

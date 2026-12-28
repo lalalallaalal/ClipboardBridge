@@ -28,6 +28,7 @@ nonisolated struct ShareGroup: Equatable {
     let total: Int
     let index: Int
     var body: Data { id + SecureProtocol.u16(total) + SecureProtocol.u16(index) }
+    init(id: Data, total: Int, index: Int) throws { try self.init(body: id + SecureProtocol.u16(total) + SecureProtocol.u16(index)) }
     init(body: Data) throws {
         guard body.count == Self.size else { throw SecureProtocol.Failure.invalid }
         let bytes = Data(body)
@@ -40,12 +41,16 @@ nonisolated struct ShareGroup: Equatable {
 nonisolated struct ShareFile: Equatable {
     static let maxSize = 1024 * 1024 * 1024
     static let maxName = 255
-    /// Receipt status: this Mac could not store the file.
+    /// Receipt status: the receiving device could not store the file.
     static let notSaved: UInt8 = 4
     let group: ShareGroup
     let name: String
     /// Nil when the phone does not know it yet.
     let size: Int?
+    var body: Data { group.body + Self.u64(size.map(UInt64.init) ?? .max) + Data(name.utf8) }
+    init(group: ShareGroup, name: String, size: Int?) throws {
+        try self.init(body: group.body + Self.u64(size.map(UInt64.init) ?? .max) + Data(name.utf8))
+    }
     init(body: Data) throws {
         guard (21...20 + Self.maxName).contains(body.count) else { throw SecureProtocol.Failure.invalid }
         let bytes = Data(body), value = Self.read64(bytes, 12)
@@ -58,12 +63,15 @@ nonisolated struct ShareFile: Equatable {
         static let length = 9
         let complete: Bool
         let size: Int
+        var body: Data { Data([complete ? 1 : 0]) + ShareFile.u64(UInt64(size)) }
+        init(complete: Bool, size: Int) { self.complete = complete; self.size = size }
         init(body: Data) throws {
             let bytes = Data(body)
             guard bytes.count == Self.length, bytes[0] <= 1, ShareFile.read64(bytes, 1) <= UInt64(maxSize) else { throw SecureProtocol.Failure.invalid }
             complete = bytes[0] == 1; size = Int(ShareFile.read64(bytes, 1))
         }
     }
+    fileprivate static func u64(_ value: UInt64) -> Data { Data((0..<8).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) }) }
     fileprivate static func read64(_ bytes: Data, _ at: Int) -> UInt64 { (0..<8).reduce(0) { $0 | UInt64(bytes[at + $1]) << (8 * $1) } }
 }
 
@@ -72,14 +80,21 @@ nonisolated struct ShareFile: Equatable {
 nonisolated enum LanFeatures {
     static let photoGroups = 1
     static let files = 2
-    static let body = Data("CBLFEAT1".utf8) + SecureProtocol.u32(photoGroups | files)
+    /// This Mac reads the phone's answer. A phone sends it only then.
+    static let asksPhone = 4
+    static let body = Data("CBLFEAT1".utf8) + SecureProtocol.u32(photoGroups | files | asksPhone)
+    /// In the phone's answer: it can store files. Unknown bits are ignored.
+    static let phoneFiles = 1
 }
 
 nonisolated enum LanProtocol {
     static let maxImage = 8 * 1024 * 1024
     static let maxProbe = 4 * 1024 * 1024
     static let maxFilePart = 1024 * 1024
-    enum Kind: UInt8 { case hello = 1, welcome, probe, image, text, receipt, ping, pong, phoneText, phoneImage, phoneReceipt, phoneGroup, phoneFile, phoneFilePart, phoneFileEnd }
+    enum Kind: UInt8 { case hello = 1, welcome, probe, image, text, receipt, ping, pong, phoneText, phoneImage, phoneReceipt, phoneGroup, phoneFile, phoneFilePart, phoneFileEnd,
+        file, filePart, fileEnd, phoneFeatures
+        var isOutgoingFile: Bool { self == .file || self == .filePart || self == .fileEnd }
+    }
     struct Header {
         let kind: Kind
         let id: UInt32
@@ -94,9 +109,10 @@ nonisolated enum LanProtocol {
             case .text, .phoneText: valid = id > 0 && (1...SecureProtocol.maxText).contains(length)
             case .receipt, .phoneReceipt: valid = id > 0 && length == 33
             case .phoneGroup: valid = id > 0 && length == ShareGroup.size
-            case .phoneFile: valid = id > 0 && (21...20 + ShareFile.maxName).contains(length)
-            case .phoneFilePart: valid = id > 0 && (1...maxFilePart).contains(length)
-            case .phoneFileEnd: valid = id > 0 && length == ShareFile.End.length
+            case .phoneFeatures: valid = id == 0 && length == 4
+            case .file, .phoneFile: valid = id > 0 && (21...20 + ShareFile.maxName).contains(length)
+            case .filePart, .phoneFilePart: valid = id > 0 && (1...maxFilePart).contains(length)
+            case .fileEnd, .phoneFileEnd: valid = id > 0 && length == ShareFile.End.length
             }
             guard valid else { throw SecureProtocol.Failure.invalid }
             self.kind = kind; self.id = id; self.length = length
@@ -107,8 +123,8 @@ nonisolated enum LanProtocol {
             try self.init(kind: kind, id: UInt32(SecureProtocol.read32(bytes, 5)), length: SecureProtocol.read32(bytes, 9))
         }
     }
-    static func receipt(_ body: Data, digest: Data) throws -> UInt8 {
-        guard body.count == 33, body[0] <= 3, Data(body.dropFirst()) == digest else { throw SecureProtocol.Failure.authentication }
+    static func receipt(_ body: Data, digest: Data, file: Bool = false) throws -> UInt8 {
+        guard body.count == 33, body[0] <= (file ? ShareFile.notSaved : 3), Data(body.dropFirst()) == digest else { throw SecureProtocol.Failure.authentication }
         return body[0]
     }
 }

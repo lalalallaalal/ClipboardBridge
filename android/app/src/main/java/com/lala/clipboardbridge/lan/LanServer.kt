@@ -29,12 +29,20 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.*
 import javax.security.auth.x500.X500Principal
 
+/** Takes files from the Mac. Called on the LAN worker only, so a slow disk never holds up the screen. */
+interface FileSink {
+    /** The receipt status for one FILE, FILE_PART or FILE_END. Throwing ends the link. */
+    fun receive(kind: Int, bytes: ByteArray): Int
+    fun linkEnded()
+}
+
 /** App-private TLS listener. Main owns lifecycle; one worker bounds accept/read/handshake work. */
 class LanServer(private val context: Context,
     private val stateChanged: (Boolean, String) -> Unit,
     private val offerChanged: (LanOffer?) -> Unit,
     private val payload: (Int, ByteArray) -> Int,
-    private val diagnostic: (String) -> Unit) {
+    private val diagnostic: (String) -> Unit,
+    private val files: FileSink? = null) {
     private val main = Handler(Looper.getMainLooper())
     private val network = context.getSystemService(ConnectivityManager::class.java)
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "ClipboardBridge-LAN").apply { isDaemon = true } }
@@ -213,7 +221,7 @@ class LanServer(private val context: Context,
                         main.post { if (attempt == epoch) diagnostic(summary) }
                     }
                     finally {
-                        abort(client)
+                        abort(client); files?.linkEnded()
                         if (socket === client) socket = null
                         val wasAuthenticated = activeEpoch == attempt
                         if (wasAuthenticated) activeEpoch = -1
@@ -267,7 +275,8 @@ class LanServer(private val context: Context,
         protocolStage = "DATA"
         var nextId = 1L
         while (attempt == epoch) {
-            val (header, bytes) = LanProtocol.read(input, setOf(LanProtocol.PROBE, LanProtocol.IMAGE, LanProtocol.TEXT, LanProtocol.PING, LanProtocol.PHONE_RECEIPT))
+            val (header, bytes) = LanProtocol.read(input, setOf(LanProtocol.PROBE, LanProtocol.IMAGE, LanProtocol.TEXT, LanProtocol.PING, LanProtocol.PHONE_RECEIPT,
+                LanProtocol.FILE, LanProtocol.FILE_PART, LanProtocol.FILE_END))
             if (header.kind == LanProtocol.PING) { write(client, LanProtocol.PONG, 0); continue }
             if (header.kind == LanProtocol.PHONE_RECEIPT) {
                 main.post {
@@ -282,12 +291,13 @@ class LanServer(private val context: Context,
                 }
                 continue
             }
-            require(header.kind in listOf(LanProtocol.PROBE, LanProtocol.IMAGE, LanProtocol.TEXT) && header.id == nextId)
+            require(header.id == nextId)
             nextId++
-            if (header.kind == LanProtocol.PROBE) LanFeatures.decode(bytes)?.let { value ->
-                main.post { if (attempt == epoch && reverseSocket === client) features = value }
-            }
-            val status = if (header.kind == LanProtocol.PROBE) 0 else {
+            val announced = if (header.kind == LanProtocol.PROBE) LanFeatures.decode(bytes) else null
+            if (announced != null) main.post { if (attempt == epoch && reverseSocket === client) features = announced }
+            val status = if (header.kind == LanProtocol.PROBE) 0 else if (header.kind in LanProtocol.FILE..LanProtocol.FILE_END) {
+                checkNotNull(files).receive(header.kind, bytes)
+            } else {
                 val done = CountDownLatch(1); var result: Int? = null
                 main.post {
                     try { if (attempt == epoch && running) result = payload(header.kind, bytes) }
@@ -299,6 +309,7 @@ class LanServer(private val context: Context,
             }
             require(attempt == epoch)
             write(client, LanProtocol.RECEIPT, header.id, byteArrayOf(status.toByte()) + SecureProtocol.hash(bytes))
+            if (files != null && (announced ?: 0) and LanFeatures.ASKS_PHONE != 0) write(client, LanProtocol.PHONE_FEATURES, 0, LanFeatures.PHONE_BODY)
         }
     }
     private fun identity(): Pair<SSLContext, ByteArray> {
