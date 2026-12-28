@@ -53,10 +53,12 @@ class LanServer(private val context: Context,
     private var phoneTimeout: Runnable? = null
     private var features: Int? = null // Main only. Null until this Mac has said what it supports.
     private var connectedAt = 0L
-    val supportsPhotoGroups: Boolean get() = connected && (features ?: 0) and LanFeatures.PHOTO_GROUPS != 0
+    val supportsPhotoGroups: Boolean get() = supports(LanFeatures.PHOTO_GROUPS)
+    val supportsFiles: Boolean get() = supports(LanFeatures.FILES)
+    private fun supports(feature: Int) = connected && (features ?: 0) and feature != 0
     /** Older Macs never announce features, so silence counts as an answer after a moment. */
     val featuresSettled: Boolean get() = features != null || SystemClock.elapsedRealtime() - connectedAt > 1500
-    private var phoneCompletion: ((Result<LanPhoneOutbox.Delivery>) -> Unit)? = null
+    private val phoneCompletions = ArrayDeque<(Result<LanPhoneOutbox.Delivery>) -> Unit>() // In the order of phoneOutbox.
     /**
      * Ends a link from the main thread. Closing a TLS socket writes a close alert, which is network I/O and
      * must not run there; the listener is closed on the same short-lived thread to keep the order.
@@ -78,15 +80,16 @@ class LanServer(private val context: Context,
     }
     private fun failPhone() {
         phoneTimeout?.let(main::removeCallbacks); phoneTimeout = null
-        val callback = phoneCompletion; phoneCompletion = null; phoneOutbox = LanPhoneOutbox()
-        callback?.invoke(Result.failure(IOException("LAN transfer stopped")))
+        val callbacks = phoneCompletions.toList(); phoneCompletions.clear(); phoneOutbox = LanPhoneOutbox()
+        for (callback in callbacks) callback(Result.failure(IOException("LAN transfer stopped")))
     }
     /** `group` is left out for a Mac that does not support it. */
-    fun sendPhone(kind: Int, bytes: ByteArray, group: PhotoGroup? = null, completion: (Result<LanPhoneOutbox.Delivery>) -> Unit): Boolean {
+    fun sendPhone(kind: Int, bytes: ByteArray, group: ShareGroup? = null, digest: ByteArray? = null,
+        completion: (Result<LanPhoneOutbox.Delivery>) -> Unit): Boolean {
         val client = reverseSocket ?: return false
-        if (!connected || client !== socket || phoneCompletion != null) return false
-        val request = try { phoneOutbox.begin(kind, bytes, SystemClock.elapsedRealtime()) } catch (_: Exception) { return false }
-        phoneCompletion = completion
+        if (!connected || client !== socket || !phoneOutbox.accepts(kind)) return false
+        val request = try { phoneOutbox.begin(kind, bytes, SystemClock.elapsedRealtime(), digest) } catch (_: Exception) { return false }
+        phoneCompletions.addLast(completion)
         val attempt = epoch
         val position = group?.takeIf { supportsPhotoGroups }?.body()
         sender.execute {
@@ -98,16 +101,21 @@ class LanServer(private val context: Context,
                     write(client, request.kind, request.id, request.bytes)
                 }
             } catch (_: Exception) {
-                main.post { if (reverseSocket === client && phoneCompletion != null) { failPhone(); release(client) } }
+                main.post { if (reverseSocket === client && phoneCompletions.isNotEmpty()) { failPhone(); release(client) } }
             }
         }
+        if (phoneTimeout == null) watchPhone(client)
+        return true
+    }
+    private fun watchPhone(client: SSLSocket) {
+        phoneTimeout?.let(main::removeCallbacks); phoneTimeout = null
+        if (!phoneOutbox.waiting) return
         val deadline = Runnable {
             if (reverseSocket === client && phoneOutbox.expired(SystemClock.elapsedRealtime())) {
                 failPhone(); release(client)
             }
         }
         phoneTimeout = deadline; main.postDelayed(deadline, 30000)
-        return true
     }
     private fun write(client: SSLSocket, kind: Int, id: Long, bytes: ByteArray = byteArrayOf()) {
         val header = LanProtocol.Header(kind, id, bytes.size).bytes()
@@ -266,8 +274,8 @@ class LanServer(private val context: Context,
                     if (attempt == epoch && reverseSocket === client) {
                         try {
                             val delivered = phoneOutbox.complete(header.id, bytes, SystemClock.elapsedRealtime())
-                            phoneTimeout?.let(main::removeCallbacks); phoneTimeout = null
-                            val callback = checkNotNull(phoneCompletion); phoneCompletion = null
+                            val callback = phoneCompletions.removeFirst()
+                            watchPhone(client)
                             callback(Result.success(delivered))
                         } catch (_: Exception) { failPhone(); release(client) }
                     }

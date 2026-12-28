@@ -6,7 +6,9 @@ import java.util.Locale
 fun sizeText(bytes: Int): String {
     if (bytes < 1024) return "${bytes}바이트"
     val kilobytes = Math.round(bytes / 1024.0)
-    return if (kilobytes < 1024) "${kilobytes}KB" else String.format(Locale.ROOT, "%.1fMB", bytes / 1_048_576.0)
+    if (kilobytes < 1024) return "${kilobytes}KB"
+    val megabytes = String.format(Locale.ROOT, "%.1f", bytes / 1_048_576.0)
+    return if (megabytes.toDouble() < 1024) "${megabytes}MB" else String.format(Locale.ROOT, "%.1fGB", bytes / 1_073_741_824.0)
 }
 
 fun durationText(milliseconds: Long): String =

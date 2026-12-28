@@ -28,7 +28,7 @@ struct HistoryView: View {
             }
             DisclosureGroup("기록 설정") {
                 Toggle("공유 기록 보관", isOn: Binding(get: { history.enabled }, set: history.setEnabled))
-                Text("최근 7일, 100개까지(전체 128MB) 보관해요. 이 앱으로 주고받은 내용만 이 Mac에 암호화해서 저장해요.")
+                Text("최근 7일, 100개까지(전체 128MB) 보관해요. 이 앱으로 주고받은 내용만 이 Mac에 암호화해서 저장해요. 파일은 이름과 크기만 남기고, 받은 파일은 설정에서 정한 폴더에 있어요.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(history.status).font(.caption).foregroundStyle(.secondary)
@@ -38,7 +38,7 @@ struct HistoryView: View {
                 VStack(spacing: 12) {
                     Image(systemName: "clock.arrow.circlepath").font(.system(size: 36)).foregroundStyle(BridgeStyle.mint)
                     Text("아직 기록이 없어요.").font(.headline)
-                    Text("Galaxy와 주고받은 텍스트와 이미지가 여기에 쌓여요.").foregroundStyle(.secondary)
+                    Text("Galaxy와 주고받은 내용이 여기에 쌓여요.").foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity)
                 Spacer()
             } else if showsAlbum {
@@ -55,7 +55,7 @@ struct HistoryView: View {
                                             Text(row.date, style: .time).monospacedDigit()
                                             Text(row.direction == .toPhone ? "Mac → Galaxy" : "Galaxy → Mac")
                                             Spacer()
-                                            Text(row.kind == .image ? "이미지 · \(sizeText(row.bytes))" : "텍스트 · \(sizeText(row.bytes))")
+                                            Text((row.kind == .image ? "이미지" : row.kind == .file ? "파일" : "텍스트") + " · \(sizeText(row.bytes))")
                                         }.font(.caption).foregroundStyle(.secondary)
                                         if row.kind == .image {
                                             if let data = row.thumbnail, let image = HistoryThumbnails.image(for: row.id, data: data) {
@@ -80,10 +80,15 @@ struct HistoryView: View {
                                                 Button("저장") { HistoryImageExport.run(row.id, from: history) }
                                                     .help("이미지를 파일로 저장")
                                             }
-                                            Button("다시 보내기") { ble.resendHistory(row.id) }
-                                                .disabled(ble.waiting || (row.kind == .image ? !ble.lanReady : !ble.canShare))
+                                            if row.kind == .file {
+                                                Button("Finder에서 보기") { ble.revealHistoryFile(row) }
+                                            } else {
+                                                Button("다시 보내기") { ble.resendHistory(row.id) }
+                                                    .disabled(ble.waiting || (row.kind == .image ? !ble.lanReady : !ble.canShare))
+                                            }
                                             Spacer()
                                             Button("삭제", role: .destructive) { history.delete(row.id) }
+                                                .help(row.kind == .file ? "기록만 지워요. 받은 파일은 그대로 있어요" : "")
                                         }
                                     }.frame(maxWidth: .infinity, alignment: .leading)
                                 }

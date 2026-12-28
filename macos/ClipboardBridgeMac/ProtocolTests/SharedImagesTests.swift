@@ -156,7 +156,7 @@ final class SharedImagesTests: XCTestCase {
         manager.setAutomaticReceive(true); defer { manager.setAutomaticReceive(automatic) }
         let photo = try ClipboardImage(encoded: JPEGFixture.data)
         func send(_ index: Int, group: UInt8 = 1) async throws -> UInt8 {
-            await manager.receivePhoto(photo, try PhotoGroup(body: Data(repeating: group, count: 8) + SecureProtocol.u16(5) + SecureProtocol.u16(index)))
+            await manager.receivePhoto(photo, try ShareGroup(body: Data(repeating: group, count: 8) + SecureProtocol.u16(5) + SecureProtocol.u16(index)))
         }
         func files() -> Int { (board.readObjects(forClasses: [NSURL.self]) as? [URL])?.count ?? 0 }
         var status = try await send(0); XCTAssertEqual(status, 1); XCTAssertEqual(files(), 1)

@@ -72,6 +72,17 @@ class HistoryArchiveTest {
         assertThrows(IllegalArgumentException::class.java) { store.append(record().copy(payload=byteArrayOf())) }
         assertThrows(IllegalArgumentException::class.java) { store.append(image.copy(id=UUID.randomUUID(),payload=byteArrayOf(1))) }
     }
+    @Test fun filesKeepOnlyTheirNameAndSize() {
+        val dir = temporary.newFolder()
+        val file = HistoryRecord(timestamp = now, direction = HistoryDirection.TO_MAC, kind = HistoryKind.FILE, payload = HistoryFile("영상.mp4", 700_000_000).body())
+        HistoryArchive(dir, key, { now }).append(file)
+        val restored = HistoryArchive(dir, key, { now })
+        assertFalse(restored.damagedFiles)
+        val row = restored.list().single()
+        assertEquals(HistoryKind.FILE, row.kind); assertEquals("영상.mp4", row.preview); assertEquals(700_000_000, row.bytes)
+        assertTrue(File(dir, "${file.id}.cbh").length() < 200)
+        assertThrows(IllegalArgumentException::class.java) { restored.append(file.copy(id = UUID.randomUUID(), payload = ByteArray(8))) }
+    }
     @Test fun jpegPhotoRestoresAndMetadataBearingJpegIsRejected() {
         val jpeg=com.lala.clipboardbridge.protocol.JpegFixture.bytes
         val dir=temporary.newFolder()

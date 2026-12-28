@@ -19,9 +19,12 @@ final class LanClient {
     private(set) var status = "고속 연결을 기다리고 있어요."
     private(set) var progress: Double = 0
     private(set) var diagnostic = ""
-    var onPhonePayload: ((LanProtocol.Kind, Data, PhotoGroup?) async throws -> UInt8)?
+    var onPhonePayload: ((LanProtocol.Kind, Data, ShareGroup?) async throws -> UInt8)?
+    /// The link is gone, so a file that was arriving will not be completed.
+    var onPhoneEnded: (() -> Void)?
+    private static let phoneItems: [LanProtocol.Kind] = [.phoneText, .phoneImage, .phoneGroup, .phoneFile, .phoneFilePart, .phoneFileEnd]
     private var incomingID: UInt64 = 1
-    private var incomingGroup: PhotoGroup?
+    private var incomingGroup: ShareGroup?
     private var announcement: UInt32?
     private var incomingTask: Task<Void, Never>?
     var onChange: (() -> Void)?
@@ -98,6 +101,7 @@ final class LanClient {
         ready = false; sending = false; progress = 0; status = reason
         nextID = 1; helloSent = false
         old?.completion(.failure(SecureProtocol.Failure.notReady))
+        onPhoneEnded?()
         onChange?()
     }
     @discardableResult
@@ -138,8 +142,8 @@ final class LanClient {
                 do {
                     guard error == nil, let bytes, bytes.count == 13 else { throw SecureProtocol.Failure.invalid }
                     let header = try LanProtocol.Header(bytes: bytes)
-                    guard self.ready ? [.receipt, .pong, .phoneText, .phoneImage, .phoneGroup].contains(header.kind) : header.kind == .welcome else { throw SecureProtocol.Failure.invalid }
-                    if [.phoneText, .phoneImage, .phoneGroup].contains(header.kind) {
+                    guard self.ready ? ([.receipt, .pong] + Self.phoneItems).contains(header.kind) : header.kind == .welcome else { throw SecureProtocol.Failure.invalid }
+                    if Self.phoneItems.contains(header.kind) {
                         guard self.offer?.supportsPhoneSending == true, UInt64(header.id) == self.incomingID,
                               self.incomingGroup == nil || header.kind == .phoneImage else { throw SecureProtocol.Failure.invalid }
                     }
@@ -172,14 +176,14 @@ final class LanClient {
                     self.write(kind: .ping, id: 0, bytes: Data(), attempt: attempt)
                 }
             }
-        case .phoneGroup: incomingGroup = try PhotoGroup(body: body)
-        case .phoneText, .phoneImage:
+        case .phoneGroup: incomingGroup = try ShareGroup(body: body)
+        case .phoneText, .phoneImage, .phoneFile, .phoneFilePart, .phoneFileEnd:
             guard let receive = onPhonePayload else { throw SecureProtocol.Failure.notReady }
             let group = incomingGroup; incomingGroup = nil
             incomingTask = Task { @MainActor [weak self] in
                 do {
                     let status = try await receive(header.kind, body, group)
-                    guard let self, !Task.isCancelled, self.epoch == attempt, status <= 3 else { return }
+                    guard let self, !Task.isCancelled, self.epoch == attempt, status <= ShareFile.notSaved else { return }
                     self.incomingID += 1
                     self.write(kind: .phoneReceipt, id: header.id, bytes: Data([status]) + SecureProtocol.hash(body), attempt: attempt)
                     self.incomingTask = nil

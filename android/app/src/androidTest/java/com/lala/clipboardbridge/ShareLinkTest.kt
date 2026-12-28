@@ -9,7 +9,7 @@ import com.lala.clipboardbridge.protocol.LanFeatures
 import com.lala.clipboardbridge.protocol.LanOffer
 import com.lala.clipboardbridge.protocol.LanPhoneOutbox
 import com.lala.clipboardbridge.protocol.LanProtocol
-import com.lala.clipboardbridge.protocol.PhotoGroup
+import com.lala.clipboardbridge.protocol.ShareGroup
 import com.lala.clipboardbridge.protocol.SecureProtocol
 import java.io.DataInputStream
 import java.net.InetAddress
@@ -28,9 +28,9 @@ import org.junit.Assume.assumeNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** A photo's position goes only to a Mac that said it understands it. Fixed data only; needs Wi-Fi. */
+/** Photo positions and files go only to a Mac that said it understands them. Fixed data only; needs Wi-Fi. */
 @RunWith(AndroidJUnit4::class)
-class PhotoGroupLinkTest {
+class ShareLinkTest {
     private val main = Handler(Looper.getMainLooper())
     private val offers = LinkedBlockingQueue<LanOffer>()
     private val connected = LinkedBlockingQueue<Boolean>()
@@ -76,24 +76,44 @@ class PhotoGroupLinkTest {
         assertFalse(onMain { lan.supportsPhotoGroups }); assertFalse(onMain { lan.featuresSettled })
         send(socket, LanProtocol.PROBE, 1, LanFeatures.body(LanFeatures.PHOTO_GROUPS))
         assertEquals(LanProtocol.RECEIPT, LanProtocol.read(input, kinds).first.kind)
-        assertTrue(onMain { lan.supportsPhotoGroups && lan.featuresSettled })
+        assertTrue(onMain { lan.supportsPhotoGroups && lan.featuresSettled && !lan.supportsFiles })
         val results = LinkedBlockingQueue<Result<LanPhoneOutbox.Delivery>>()
         for (index in 0..1) {
-            val group = PhotoGroup(ByteArray(8) { 9 }, 2, index)
+            val group = ShareGroup(ByteArray(8) { 9 }, 2, index)
             assertTrue(onMain { lan.sendPhone(LanProtocol.PHONE_IMAGE, image(), group) { results.add(it) } })
             val (first, body) = LanProtocol.read(input, kinds)
-            assertEquals(LanProtocol.PHONE_GROUP, first.kind); assertEquals(index, PhotoGroup.decode(body).index)
+            assertEquals(LanProtocol.PHONE_GROUP, first.kind); assertEquals(index, ShareGroup.decode(body).index)
             val (second, photo) = LanProtocol.read(input, kinds)
             assertEquals(LanProtocol.PHONE_IMAGE, second.kind); assertEquals(first.id, second.id)
             send(socket, LanProtocol.PHONE_RECEIPT, second.id, byteArrayOf(1) + SecureProtocol.hash(photo))
             assertEquals(1, results.poll(5, TimeUnit.SECONDS)?.getOrNull()?.status)
         }
     }
+    @Test fun partsOfAFileOverlapAndAreAnsweredInOrder() {
+        val (lan, socket) = connect(); val input = DataInputStream(socket.inputStream)
+        send(socket, LanProtocol.PROBE, 1, LanFeatures.body(LanFeatures.PHOTO_GROUPS or LanFeatures.FILES))
+        LanProtocol.read(input, kinds)
+        assertTrue(onMain { lan.supportsFiles })
+        val results = LinkedBlockingQueue<Int>()
+        fun part(value: Int) = ByteArray(LanProtocol.MAX_FILE_PART) { value.toByte() }
+        fun offer(value: Int) = onMain { lan.sendPhone(LanProtocol.PHONE_FILE_PART, part(value), digest = SecureProtocol.hash(part(value))) { r -> results.add(r.getOrNull()?.status ?: -1) } }
+        for (value in 1..LanPhoneOutbox.WINDOW) assertTrue(offer(value))
+        assertFalse(offer(9)); assertFalse(onMain { lan.sendPhone(LanProtocol.PHONE_TEXT, byteArrayOf(97)) { } })
+        for (value in 1..LanPhoneOutbox.WINDOW) {
+            val (header, body) = LanProtocol.read(input, setOf(LanProtocol.PHONE_FILE_PART))
+            assertArrayEquals(part(value), body)
+            send(socket, LanProtocol.PHONE_RECEIPT, header.id, byteArrayOf(if (value == 2) 4 else 0) + SecureProtocol.hash(body))
+            assertEquals(if (value == 2) 4 else 0, results.poll(5, TimeUnit.SECONDS))
+        }
+        assertTrue(offer(5)); assertTrue(offer(6))
+        socket.close() // Whatever is still on its way ends as lost.
+        assertEquals(-1, results.poll(10, TimeUnit.SECONDS)); assertEquals(-1, results.poll(5, TimeUnit.SECONDS))
+    }
     @Test fun anOlderMacGetsOnlyThePhoto() {
         val (lan, socket) = connect()
         Thread.sleep(1600)
-        assertTrue(onMain { lan.featuresSettled && !lan.supportsPhotoGroups })
-        assertTrue(onMain { lan.sendPhone(LanProtocol.PHONE_IMAGE, image(), PhotoGroup(ByteArray(8), 2, 0)) { } })
+        assertTrue(onMain { lan.featuresSettled && !lan.supportsPhotoGroups && !lan.supportsFiles })
+        assertTrue(onMain { lan.sendPhone(LanProtocol.PHONE_IMAGE, image(), ShareGroup(ByteArray(8), 2, 0)) { } })
         assertEquals(LanProtocol.PHONE_IMAGE, LanProtocol.read(DataInputStream(socket.inputStream), kinds).first.kind)
     }
 }

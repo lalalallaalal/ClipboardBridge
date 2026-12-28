@@ -3,7 +3,7 @@ import CryptoKit
 
 nonisolated struct HistoryRecord: Codable, Sendable {
     enum Direction: String, Codable, Sendable { case toPhone, toMac }
-    enum Kind: String, Codable, Sendable { case text, image }
+    enum Kind: String, Codable, Sendable { case text, image, file }
     let id: UUID
     let date: Date
     let direction: Direction
@@ -15,16 +15,34 @@ nonisolated struct HistoryRecord: Codable, Sendable {
         self.payload = payload; self.thumbnail = thumbnail
     }
     func validate() throws {
-        if kind == .text { _ = try SecureProtocol.strictText(payload) }
-        else { _ = try ClipboardImage(encoded: payload) }
+        switch kind {
+        case .text: _ = try SecureProtocol.strictText(payload)
+        case .image: _ = try ClipboardImage(encoded: payload)
+        case .file: _ = try HistoryFile(body: payload)
+        }
         guard (thumbnail?.count ?? 0) <= 65536 else { throw SecureProtocol.Failure.invalid }
     }
     var summary: HistorySummary {
-        HistorySummary(id: id, date: date, direction: direction, kind: kind, bytes: payload.count,
-            preview: kind == .text ? String((String(data: payload, encoding: .utf8) ?? "").prefix(160)) : "이미지", thumbnail: thumbnail,
+        let file = kind == .file ? try? HistoryFile(body: payload) : nil
+        return HistorySummary(id: id, date: date, direction: direction, kind: kind, bytes: file?.size ?? payload.count,
+            preview: file?.name ?? (kind == .text ? String((String(data: payload, encoding: .utf8) ?? "").prefix(160)) : "이미지"), thumbnail: thumbnail,
             imageFormat: kind == .image ? ClipboardImage.format(of: payload) : nil)
     }
 }
+/// All that is kept of a file: its name in the folder for received files, and its size.
+nonisolated struct HistoryFile: Equatable {
+    let name: String
+    let size: Int
+    var body: Data { SecureProtocol.u32(size) + SecureProtocol.u32(0) + Data(name.utf8) }
+    init(name: String, size: Int) { self.name = name; self.size = size }
+    init(body: Data) throws {
+        let bytes = Data(body)
+        guard (9...8 + ShareFile.maxName).contains(bytes.count), SecureProtocol.read32(bytes, 4) == 0 else { throw SecureProtocol.Failure.invalid }
+        size = SecureProtocol.read32(bytes, 0); name = try SecureProtocol.strictText(bytes.subdata(in: 8..<bytes.count))
+        guard size <= ShareFile.maxSize else { throw SecureProtocol.Failure.invalid }
+    }
+}
+/// `bytes` is the size of what was shared, for a file not of what is kept.
 nonisolated struct HistorySummary: Identifiable, Sendable {
     let id: UUID
     let date: Date
@@ -60,7 +78,7 @@ nonisolated struct HistorySummary: Identifiable, Sendable {
     static func numbered(_ name: String, accepts: (String) throws -> Bool) rethrows -> String {
         let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
         var candidate = name, number = 1
-        while try !accepts(candidate) { number += 1; candidate = "\(base)_\(number).\(ext)" }
+        while try !accepts(candidate) { number += 1; candidate = ext.isEmpty ? "\(name)_\(number)" : "\(base)_\(number).\(ext)" }
         return candidate
     }
 }

@@ -18,12 +18,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lala.clipboardbridge.ClipboardBridgeApplication
 import com.lala.clipboardbridge.MainActivity
 import com.lala.clipboardbridge.ble.BleReceiverService
 import com.lala.clipboardbridge.protocol.ClipboardImage
-import com.lala.clipboardbridge.protocol.PhotoGroup
+import com.lala.clipboardbridge.protocol.ShareGroup
 import com.lala.clipboardbridge.protocol.SecureProtocol
 import com.lala.clipboardbridge.protocol.sizeText
 import com.lala.clipboardbridge.ui.theme.ClipboardBridgeTheme
@@ -51,8 +52,8 @@ open class ShareActivity : ComponentActivity() {
     private var text by mutableStateOf<String?>(null)
     private var image by mutableStateOf<ClipboardImage?>(null)
     private var preview by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
-    private val holder by viewModels<PhotoBatchHolder>()
-    private var photos by mutableStateOf<PhotoBatch?>(null)
+    private val holder by viewModels<ShareBatchHolder>()
+    private var batch by mutableStateOf<ShareBatch?>(null)
     private var loading by mutableStateOf(true)
     private var message by mutableStateOf("보낼 내용을 준비하고 있어요.")
     private var submitted by mutableStateOf(false)
@@ -71,10 +72,10 @@ open class ShareActivity : ComponentActivity() {
         } else {
             val kept = holder.batch.takeIf { savedInstanceState != null } // Rotated: keep the files and the progress.
             if (kept == null) prepare(intent, allowAutomatic = savedInstanceState == null)
-            else { newSelection(false, keepPhotos = true); photos = kept; loading = false; message = "사진 ${kept.total}장" }
+            else { newSelection(false, keepBatch = true); batch = kept; loading = false; message = "" }
         }
         if (savedInstanceState != null) submitted = savedInstanceState.getBoolean("submitted", false) &&
-            (photos == null || photos?.phase != PhotoQueue.Phase.WAITING) // A batch that was lost with the process can be sent again.
+            (batch == null || batch?.phase != ShareQueue.Phase.WAITING) // A batch that was lost with the process can be sent again.
         setContent {
             ClipboardBridgeTheme {
                 val state = ble.state
@@ -93,31 +94,32 @@ open class ShareActivity : ComponentActivity() {
                             Text("다음에 공유할 때부터 적용돼요.", style = MaterialTheme.typography.bodySmall)
                         }
                         if (loading) CircularProgressIndicator()
-                        Text(message)
+                        Text(batch?.label ?: message)
                         if (automaticStatus.isNotEmpty()) Text(automaticStatus, style = MaterialTheme.typography.bodySmall)
                         if (automaticPending) OutlinedButton(onClick = { cancelAutomatic("자동 보내기를 취소했어요. 직접 보낼 수는 있어요.") }) { Text("자동 보내기 취소") }
                         text?.let { Text(it.take(300), maxLines = 6) }
                         preview?.let { Image(it, "보낼 이미지", Modifier.sizeIn(maxWidth = 260.dp, maxHeight = 240.dp)) }
-                        photos?.let { batch ->
+                        batch?.let { batch ->
+                            batch.names.forEach { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 batch.previews.forEach { Image(it, null, Modifier.size(64.dp), contentScale = ContentScale.Crop) }
                             }
                             when (batch.phase) {
-                                PhotoQueue.Phase.SENDING -> {
-                                    LinearProgressIndicator(progress = { (batch.sent + batch.skipped).toFloat() / batch.total }, modifier = Modifier.fillMaxWidth())
+                                ShareQueue.Phase.SENDING -> {
+                                    LinearProgressIndicator(progress = { batch.progress }, modifier = Modifier.fillMaxWidth())
                                     Text("이 화면을 닫아도 계속 보내요.", style = MaterialTheme.typography.bodySmall)
                                     OutlinedButton(onClick = batch::pause) { Text("그만 보내기") }
                                 }
-                                PhotoQueue.Phase.PAUSED -> Button(onClick = batch::start, enabled = state.lanConnected && !state.waiting) { Text("남은 ${batch.remaining}장 보내기") }
+                                ShareQueue.Phase.PAUSED -> Button(onClick = batch::start, enabled = state.lanConnected && !state.waiting) { Text(if (batch.label.startsWith("사진 ")) "남은 ${batch.remaining}장 보내기" else "남은 ${batch.remaining}개 보내기") }
                                 else -> Unit
                             }
                         }
-                        val canSend = (image != null || photos != null) && state.lanConnected || text != null && (state.lanConnected || state.authenticated)
-                        if (photos == null || !submitted) Button(onClick = { send() }, enabled = canSend && !state.waiting && !submitted && !loading) { Text("Mac으로 보내기") }
-                        if (state.waiting && submitted && photos == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        val canSend = (image != null || batch != null) && state.lanConnected || text != null && (state.lanConnected || state.authenticated)
+                        if (batch == null || !submitted) Button(onClick = { send() }, enabled = canSend && !state.waiting && !submitted && !loading) { Text("Mac으로 보내기") }
+                        if (state.waiting && submitted && batch == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         if (submitted) {
                             Text(state.delivery)
-                            if (!state.waiting && photos == null) OutlinedButton(onClick = { submitted = false }) { Text("한 번 더 보내기") }
+                            if (!state.waiting && batch == null) OutlinedButton(onClick = { submitted = false }) { Text("한 번 더 보내기") }
                         }
                         if (clipboardMode) OutlinedButton(onClick = {
                             if (!visible || !focused || !unlocked() || state.waiting) return@OutlinedButton
@@ -161,8 +163,8 @@ open class ShareActivity : ComponentActivity() {
     }
     private fun unlocked() = getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
     private fun cancelAutomatic(reason: String) { automatic.cancel(); automaticPending = false; automaticStatus = reason }
-    private fun newSelection(automaticRequested: Boolean, keepPhotos: Boolean = false) {
-        if (!keepPhotos) { holder.replace(null); photos = null }
+    private fun newSelection(automaticRequested: Boolean, keepBatch: Boolean = false) {
+        if (!keepBatch) { holder.replace(null); batch = null }
         cancellation.cancel(); task?.cancel(true); cancellation = CancellationSignal(); epoch++; hadFocus = focused
         deadline?.let(main::removeCallbacks)
         text = null; image = null; preview = null; submitted = false; loading = true; clipboardRead = false
@@ -174,8 +176,8 @@ open class ShareActivity : ComponentActivity() {
         deadline = timeout; main.postDelayed(timeout, 15000)
     }
     private fun maybeSendAutomatically() {
-        if (automatic.take(visible, focused, unlocked(), !loading && (image != null || photos != null || text != null),
-                (image != null || photos != null) && ble.state.lanConnected || text != null && (ble.state.lanConnected || ble.state.authenticated),
+        if (automatic.take(visible, focused, unlocked(), !loading && (image != null || batch != null || text != null),
+                (image != null || batch != null) && ble.state.lanConnected || text != null && (ble.state.lanConnected || ble.state.authenticated),
                 ble.state.waiting, SystemClock.elapsedRealtime())) {
             automaticPending = false; automaticStatus = "자동으로 보냈어요. 결과는 아래에서 볼 수 있어요."
             send()
@@ -186,10 +188,10 @@ open class ShareActivity : ComponentActivity() {
     }
     private fun send() {
         if (!visible || !focused || !unlocked() || submitted || loading || ble.state.waiting) return
-        if ((image != null || photos != null) && !ble.state.lanConnected || text != null && !ble.state.lanConnected && !ble.state.authenticated) return
-        if (image == null && photos == null && text == null) return
+        if ((image != null || batch != null) && !ble.state.lanConnected || text != null && !ble.state.lanConnected && !ble.state.authenticated) return
+        if (image == null && batch == null && text == null) return
         automatic.cancel(); automaticPending = false; submitted = true
-        photos?.start() ?: image?.let(ble::sendPhoneImage) ?: text?.let(ble::sendText)
+        batch?.start() ?: image?.let(ble::sendPhoneImage) ?: text?.let(ble::sendText)
     }
     private fun connect() {
         try {
@@ -215,41 +217,42 @@ open class ShareActivity : ComponentActivity() {
     }
     private fun prepare(intent: Intent, allowAutomatic: Boolean) {
         newSelection(allowAutomatic && sharing.immediate)
-        if (intent.action == Intent.ACTION_SEND_MULTIPLE) { preparePhotos(intent); return }
         try {
-            require(intent.action == Intent.ACTION_SEND && (intent.clipData?.itemCount ?: 0) <= 1)
             val mime = intent.type ?: ""
-            if (mime == "text/plain") {
-                val selected = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: error("No text")
+            // A text file or a contact comes as a stream, sometimes with a caption that is not what the user shared.
+            val caption = mime != "text/plain" && intent.hasExtra(Intent.EXTRA_STREAM)
+            val selected = if (intent.action == Intent.ACTION_SEND && !caption) intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() else null
+            if (selected != null) {
                 SecureProtocol.textBytes(selected)
                 text = selected; message = "텍스트 · ${sizeText(selected.toByteArray(Charsets.UTF_8).size)}"; loading = false
                 main.post { maybeSendAutomatically() }
-            } else {
-                require(mime.startsWith("image/"))
-                val uri = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                    else @Suppress("DEPRECATION") (intent.getParcelableExtra<android.os.Parcelable>(Intent.EXTRA_STREAM) as? Uri)
-                prepareImage(uri ?: intent.clipData?.getItemAt(0)?.uri ?: error("No image"))
-            }
-        } catch (_: Exception) { loading = false; message = "텍스트나 이미지만 보낼 수 있어요."; cancelAutomatic("") }
-    }
-    private fun preparePhotos(intent: Intent) {
-        try {
-            require(intent.type?.startsWith("image/") == true)
-            val extra = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                else @Suppress("DEPRECATION") intent.getParcelableArrayListExtra<android.os.Parcelable>(Intent.EXTRA_STREAM)?.map { it as Uri }
-            val clip = intent.clipData
-            val sources = (extra ?: clip?.let { (0 until it.itemCount).mapNotNull { i -> it.getItemAt(i).uri } }).orEmpty().distinct()
-            require(sources.isNotEmpty() && sources.all { SharePolicy.validUri(it.scheme, it.authority, it.toString().length) })
-            if (sources.size == 1) { prepareImage(sources[0]); return }
-            if (sources.size > PhotoGroup.MAX_PHOTOS) {
-                loading = false; cancelAutomatic("")
-                message = "사진은 한 번에 ${PhotoGroup.MAX_PHOTOS}장까지 보낼 수 있어요. 지금은 ${sources.size}장을 골랐어요."
                 return
             }
-            photos = PhotoBatch(contentResolver, ble, sources).also(holder::replace)
-            loading = false; message = "사진 ${sources.size}장"
+            val sources = sources(intent)
+            require(sources.isNotEmpty() && sources.all { SharePolicy.validUri(it.scheme, it.authority, it.toString().length) })
+            if (sources.size == 1 && mime.startsWith("image/")) { prepareImage(sources[0]); return }
+            if (sources.size > ShareGroup.MAX_ITEMS) {
+                loading = false; cancelAutomatic("")
+                message = "한 번에 ${ShareGroup.MAX_ITEMS}개까지 보낼 수 있어요. 지금은 ${sources.size}개를 골랐어요."
+                return
+            }
+            batch = ShareBatch(contentResolver, ble, sources, mime).also(holder::replace)
+            loading = false
             main.post { maybeSendAutomatically() }
-        } catch (_: Exception) { loading = false; message = "보낼 수 있는 이미지가 없어요. 사진만 골라 다시 공유해 주세요."; cancelAutomatic("") }
+        } catch (_: Exception) { loading = false; message = "보낼 수 있는 내용이 없어요. 파일이나 텍스트를 골라 다시 공유해 주세요."; cancelAutomatic("") }
+    }
+    private fun sources(intent: Intent): List<Uri> {
+        val extra = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else @Suppress("DEPRECATION") intent.getParcelableArrayListExtra<android.os.Parcelable>(Intent.EXTRA_STREAM)?.map { it as Uri }
+        } else {
+            require(intent.action == Intent.ACTION_SEND && (intent.clipData?.itemCount ?: 0) <= 1)
+            val single = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION") (intent.getParcelableExtra<android.os.Parcelable>(Intent.EXTRA_STREAM) as? Uri)
+            single?.let(::listOf)
+        }
+        val clip = intent.clipData
+        return (extra ?: clip?.let { (0 until it.itemCount).mapNotNull { i -> it.getItemAt(i).uri } }).orEmpty().distinct()
     }
     private fun prepareImage(source: Uri) {
         require(SharePolicy.validUri(source.scheme, source.authority, source.toString().length))

@@ -2,6 +2,7 @@ package com.lala.clipboardbridge.history
 
 import com.lala.clipboardbridge.protocol.ClipboardImage
 import com.lala.clipboardbridge.protocol.SecureProtocol
+import com.lala.clipboardbridge.protocol.ShareFile
 import java.io.*
 import java.util.UUID
 import javax.crypto.Cipher
@@ -9,16 +10,36 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 enum class HistoryDirection { TO_PHONE, TO_MAC }
-enum class HistoryKind { TEXT, IMAGE }
+enum class HistoryKind { TEXT, IMAGE, FILE }
+/** All that is kept of a file: its name and size. */
+class HistoryFile(val name: String, val size: Long) {
+    init { require(name.toByteArray().size in 1..ShareFile.MAX_NAME && size in 0..ShareFile.MAX_SIZE) }
+    fun body() = ByteArray(8) { (size ushr (it * 8)).toByte() } + name.toByteArray()
+    companion object {
+        fun decode(bytes: ByteArray): HistoryFile {
+            require(bytes.size in 9..8 + ShareFile.MAX_NAME)
+            return HistoryFile(SecureProtocol.strictText(bytes.copyOfRange(8, bytes.size)),
+                (0..7).fold(0L) { value, i -> value or ((bytes[i].toLong() and 255) shl (8 * i)) })
+        }
+    }
+}
 data class HistoryRecord(val id: UUID = UUID.randomUUID(), val timestamp: Long = System.currentTimeMillis(),
     val direction: HistoryDirection, val kind: HistoryKind, val payload: ByteArray, val thumbnail: ByteArray? = null) {
     fun validate() {
-        if (kind == HistoryKind.TEXT) SecureProtocol.strictText(payload) else ClipboardImage(payload, forLan = true)
+        when (kind) {
+            HistoryKind.TEXT -> SecureProtocol.strictText(payload)
+            HistoryKind.IMAGE -> ClipboardImage(payload, forLan = true)
+            HistoryKind.FILE -> HistoryFile.decode(payload)
+        }
         require((thumbnail?.size ?: 0) <= 65536)
     }
-    fun summary() = HistorySummary(id, timestamp, direction, kind, payload.size,
-        if (kind == HistoryKind.TEXT) String(payload, Charsets.UTF_8).take(160) else "이미지", thumbnail)
+    fun summary(): HistorySummary {
+        val file = if (kind == HistoryKind.FILE) HistoryFile.decode(payload) else null
+        return HistorySummary(id, timestamp, direction, kind, file?.size?.toInt() ?: payload.size,
+            file?.name ?: if (kind == HistoryKind.TEXT) String(payload, Charsets.UTF_8).take(160) else "이미지", thumbnail)
+    }
 }
+/** `bytes` is the size of what was shared, for a file not of what is kept. */
 data class HistorySummary(val id: UUID, val timestamp: Long, val direction: HistoryDirection,
     val kind: HistoryKind, val bytes: Int, val preview: String, val thumbnail: ByteArray?)
 

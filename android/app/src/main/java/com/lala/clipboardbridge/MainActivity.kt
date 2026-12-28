@@ -344,7 +344,7 @@ class MainActivity : ComponentActivity() {
                 Text(state.lanDiagnostic, style = MaterialTheme.typography.bodySmall)
                 Text("보냄 " + state.sent + " · 전달 확인 " + state.delivered + " · 받음 " + state.received,
                     style = MaterialTheme.typography.bodySmall)
-                Text("한 번에 텍스트 64KB, 사진 100장(한 장에 8MB, 1,600만 화소)까지", style = MaterialTheme.typography.bodySmall)
+                Text("한 번에 텍스트 64KB, 사진과 파일 100개까지. 사진은 한 장에 8MB(1,600만 화소), 파일은 하나에 1GB까지", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = ble::sendClipboard, enabled = (state.authenticated || state.lanConnected) && !state.waiting) { Text("텍스트만 보내기") }
             }
         }

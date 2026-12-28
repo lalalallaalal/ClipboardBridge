@@ -77,12 +77,12 @@ fun HistoryPanel(history: HistoryStore, canResend: Boolean, canResendImage: Bool
                     BridgeCard {
                         SettingSwitch("공유 기록 보관", "최근 7일, 100개까지(전체 128MB)",
                             history.enabled, onChange = history::updateEnabled)
-                        Text("이 앱으로 주고받은 내용만 이 휴대폰에 암호화해서 저장해요.", style = MaterialTheme.typography.bodySmall)
+                        Text("이 앱으로 주고받은 내용만 이 휴대폰에 암호화해서 저장해요. 파일은 이름과 크기만 남겨요.", style = MaterialTheme.typography.bodySmall)
                         Text(history.status, style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { confirmClear = true }) { Text("전체 삭제") }
                     }
                 }
-                if (history.entries.isEmpty()) Text("아직 기록이 없어요. Mac과 주고받은 텍스트와 이미지가 여기에 쌓여요.")
+                if (history.entries.isEmpty()) Text("아직 기록이 없어요. Mac과 주고받은 내용이 여기에 쌓여요.")
             }
         }
         for ((day, rows) in groups) {
@@ -119,7 +119,8 @@ private fun HistoryRow(row: HistorySummary, zone: ZoneId, canSend: Boolean, onOp
             val time = Instant.ofEpochMilli(row.timestamp).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm:ss"))
             val direction = if (row.direction == HistoryDirection.TO_PHONE) "Mac → Galaxy" else "Galaxy → Mac"
             Text("$time · $direction", style = MaterialTheme.typography.labelMedium)
-            Text("${if (row.kind == HistoryKind.IMAGE) "이미지" else "텍스트"} · ${sizeText(row.bytes)}", style = MaterialTheme.typography.bodySmall)
+            val kind = when (row.kind) { HistoryKind.TEXT -> "텍스트"; HistoryKind.IMAGE -> "이미지"; HistoryKind.FILE -> "파일" }
+            Text("$kind · ${sizeText(row.bytes)}", style = MaterialTheme.typography.bodySmall)
             if (row.kind == HistoryKind.IMAGE) {
                 val bytes = row.thumbnail
                 if (bytes != null) Thumbnail(row.id, bytes, onOpen)
@@ -127,9 +128,9 @@ private fun HistoryRow(row: HistorySummary, zone: ZoneId, canSend: Boolean, onOp
             } else Text(row.preview, maxLines = 3)
             // Four actions do not fit one line on a phone; wrap instead of clipping the last one.
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onCopy) { Text("복사") }
+                if (row.kind != HistoryKind.FILE) Button(onClick = onCopy) { Text("복사") }
                 if (row.kind == HistoryKind.IMAGE) OutlinedButton(onClick = onSave) { Text("저장") }
-                OutlinedButton(onClick = onResend, enabled = canSend) { Text("다시 보내기") }
+                if (row.kind != HistoryKind.FILE) OutlinedButton(onClick = onResend, enabled = canSend) { Text("다시 보내기") }
                 TextButton(onClick = onDelete) { Text("삭제") }
             }
         }

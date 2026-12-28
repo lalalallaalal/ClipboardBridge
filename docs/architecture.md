@@ -60,7 +60,11 @@ The encrypted record, BLE/LAN wire formats and history storage are untouched.
 
 - Mac: the system save panel chooses the location. The sandbox entitlement changed
   from user-selected read-only to **user-selected read-write**; the app can write
-  only the file the user picks. No Downloads/Pictures-wide access is added.
+  only the file the user picks. No Pictures-wide access is added.
+  Since 2026-12-24 the Downloads entitlement is also used, only to store files
+  shared from the phone in `Downloads/ClipboardBridge`. The user can pick another folder
+  in the settings. It is remembered with an app-scoped security bookmark, and the
+  standard folder is used while the picked one cannot be found.
 - Galaxy: MediaStore insert into `Pictures/ClipboardBridge`, pending until fully
   written. No new permission (API 29+ own-media insert).
 - Full new-image mode skips rows in that album. Saved copies were already shared,

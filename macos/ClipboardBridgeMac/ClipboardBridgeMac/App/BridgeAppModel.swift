@@ -79,5 +79,11 @@ final class BridgeAppModel: ObservableObject {
             loginBusy = false
         }
     }
+    /// Makes the standard folder if no file has arrived yet, so there is always something to show.
+    func openReceivedFolder() {
+        let folder = ble.receivedFolder; folder.refresh()
+        if folder.picked == nil { try? FileManager.default.createDirectory(at: folder.standard, withIntermediateDirectories: true) }
+        NSWorkspace.shared.open(folder.url)
+    }
     func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
 }

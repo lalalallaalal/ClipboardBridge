@@ -45,6 +45,18 @@ class SharePolicyTest {
         assertEquals("사진 2장을 보냈어요. 1장은 읽지 못해 뺐어요. Mac에서 ‘받은 내용 복사’를 눌러 주세요.", SharePolicy.photoResult(2, 1, copied = false, grouped = true))
         assertTrue(SharePolicy.photoResult(3, 0, copied = true, grouped = false).contains("공유 기록"))
         assertFalse(SharePolicy.photoResult(0, 3, copied = false, grouped = true).contains("보냈어요"))
-        assertEquals("사진 3장을 보내고 멈췄어요. 7장이 남았어요.", SharePolicy.photoPause(3, 7))
+        assertEquals("사진 3장을 보내고 멈췄어요. 7장이 남았어요.", SharePolicy.sharePause(3, 7, photos = true))
+        assertEquals("3개를 보내고 멈췄어요. 7개가 남았어요.", SharePolicy.sharePause(3, 7, photos = false))
+        assertEquals("보내기를 멈췄어요. 1개가 남았어요.", SharePolicy.sharePause(0, 1, photos = false))
+    }
+    @Test fun fileResultsSayWhereTheFilesAreAndWhatIsMissing() {
+        assertEquals(SharePolicy.photoResult(3, 1, copied = true, grouped = true), ShareTally(photos = 3, unreadable = 1, copied = true, photosOnly = true).result())
+        assertEquals("파일 1개를 보냈어요. 파일은 Mac의 받은 파일 폴더에 있어요. Mac에서 바로 붙여넣으세요.", ShareTally(files = 1, copied = true).result())
+        assertEquals("사진 2장과 파일 1개를 보냈어요. 1개는 1GB가 넘어 뺐어요. 파일은 Mac의 받은 파일 폴더에 있어요. Mac에서 ‘받은 내용 복사’를 눌러 주세요.",
+            ShareTally(photos = 2, files = 1, tooLarge = 1).result())
+        val old = ShareTally(photos = 2, outdatedMac = 1, copied = true, grouped = false).result()
+        assertTrue(old.contains("업데이트")); assertTrue(old.contains("공유 기록")); assertFalse(old.contains("한 번에"))
+        for (none in listOf(ShareTally(outdatedMac = 2), ShareTally(tooLarge = 1), ShareTally(notSaved = 1), ShareTally(unreadable = 1), ShareTally(notSaved = 1, unreadable = 1)))
+            assertFalse(none.result(), Regex("(장|개)[을를] 보냈어요").containsMatchIn(none.result()))
     }
 }

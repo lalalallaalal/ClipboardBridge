@@ -22,7 +22,7 @@ import java.io.File
 import com.lala.clipboardbridge.lan.LanServer
 import com.lala.clipboardbridge.protocol.LanOffer
 import com.lala.clipboardbridge.protocol.LanProtocol
-import com.lala.clipboardbridge.protocol.PhotoGroup
+import com.lala.clipboardbridge.protocol.ShareGroup
 import com.lala.clipboardbridge.protocol.durationText
 import com.lala.clipboardbridge.protocol.sizeText
 import com.lala.clipboardbridge.protocol.ClipboardImage
@@ -32,6 +32,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
 import android.os.PersistableBundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -44,6 +45,7 @@ import com.lala.clipboardbridge.protocol.SecureProtocol
 import com.lala.clipboardbridge.protocol.SecureSession
 import com.lala.clipboardbridge.protocol.SecureOutbox
 import com.lala.clipboardbridge.security.PairingStore
+import com.lala.clipboardbridge.sharing.FileUpload
 import com.lala.clipboardbridge.protocol.GattPeerGate
 import com.lala.clipboardbridge.protocol.IncomingClipboard
 import com.lala.clipboardbridge.protocol.ReceiverFailure
@@ -335,18 +337,25 @@ class BlePeripheralManager(private val context: Context) {
         sendPhoneItem(LanProtocol.PHONE_IMAGE, image.bytes)
     }
     val supportsPhotoGroups: Boolean get() = lan.supportsPhotoGroups
-    val photoGroupsSettled: Boolean get() = lan.featuresSettled
-    private var sendingPhotos = false
-    /** Reserves the link until [endPhotos], so nothing else is sent between photos that belong together. */
-    fun beginPhotos(): Boolean {
+    val supportsFiles: Boolean get() = lan.supportsFiles
+    val featuresSettled: Boolean get() = lan.featuresSettled
+    private var sharing = false
+    /** Keeps the processor on while the screen is off. Ends by itself when nothing arrives for a minute. */
+    private val awake by lazy {
+        context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ClipboardBridge:share")
+            .apply { setReferenceCounted(false) }
+    }
+    fun keepAwake() { if (sharing) awake.acquire(60_000) }
+    /** Reserves the link until [endShare], so nothing else is sent between items that belong together. */
+    fun beginShare(): Boolean {
         if (!state.lanConnected || state.waiting) return false
-        sendingPhotos = true
-        state = state.copy(phoneSending = true, waiting = true, progress = 0f, delivery = "사진을 보낼 준비를 하고 있어요.")
+        sharing = true; keepAwake()
+        state = state.copy(phoneSending = true, waiting = true, progress = 0f, delivery = "보낼 준비를 하고 있어요.")
         return true
     }
     /** The callback gets the Mac's copy status, or null when the photo did not arrive. */
-    fun sendPhoto(image: ClipboardImage, group: PhotoGroup, completion: (Int?) -> Unit): Boolean {
-        if (!sendingPhotos || !state.lanConnected) return false
+    fun sendPhoto(image: ClipboardImage, group: ShareGroup?, completion: (Int?) -> Unit): Boolean {
+        if (!sharing || !state.lanConnected) return false
         val accepted = lan.sendPhone(LanProtocol.PHONE_IMAGE, image.bytes, group) { result ->
             result.fold(onSuccess = { delivery ->
                 history.record(HistoryDirection.TO_MAC, HistoryKind.IMAGE, image.bytes)
@@ -357,12 +366,23 @@ class BlePeripheralManager(private val context: Context) {
         if (accepted) state = state.copy(sent = state.sent + 1)
         return accepted
     }
-    fun photoProgress(sent: Int, total: Int) {
-        if (sendingPhotos) state = state.copy(progress = sent.toFloat() / total, delivery = "사진 ${total}장 중 ${sent}장을 보냈어요.")
+    /** One step of a [FileUpload]. The callback gets the Mac's status, or null when the link was lost. */
+    fun sendFilePart(kind: Int, part: FileUpload.Part, completion: (Int?) -> Unit): Boolean {
+        if (!sharing || !state.lanConnected) return false
+        return lan.sendPhone(kind, part.bytes, digest = part.digest) { result -> completion(result.getOrNull()?.status) }
     }
-    fun endPhotos(message: String) {
-        if (!sendingPhotos) return
-        sendingPhotos = false
+    /** The history keeps only the name and the size, never the contents. */
+    fun recordFile(name: String, size: Long) {
+        history.record(HistoryDirection.TO_MAC, HistoryKind.FILE, HistoryFile(name, size).body())
+        state = state.copy(sent = state.sent + 1, delivered = state.delivered + 1)
+    }
+    fun shareProgress(progress: Float, message: String) {
+        if (!sharing) return
+        keepAwake(); state = state.copy(progress = progress, delivery = message)
+    }
+    fun endShare(message: String) {
+        if (!sharing) return
+        sharing = false; if (awake.isHeld) awake.release()
         state = state.copy(phoneSending = false, waiting = session?.waitingForContent == true, delivery = message)
     }
     private fun sendPhoneItem(kind: Int, bytes: ByteArray) {
@@ -404,8 +424,11 @@ class BlePeripheralManager(private val context: Context) {
         if (!uiFocused || (!state.authenticated && !state.lanConnected) || state.waiting) return
         history.read(id) { record ->
             if (!uiFocused) return@read
-            if (record.kind == HistoryKind.TEXT) sendText(SecureProtocol.strictText(record.payload))
-            else sendPhoneImage(ClipboardImage(record.payload, forLan = true))
+            when (record.kind) {
+                HistoryKind.TEXT -> sendText(SecureProtocol.strictText(record.payload))
+                HistoryKind.IMAGE -> sendPhoneImage(ClipboardImage(record.payload, forLan = true))
+                HistoryKind.FILE -> Unit // Only the name was kept.
+            }
         }
     }
     fun onUserUnlocked() { applyAutomaticCopy() }

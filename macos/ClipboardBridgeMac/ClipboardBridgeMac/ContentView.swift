@@ -39,6 +39,39 @@ struct PairingQRImage: View {
     }
 }
 
+/// Files from the phone go here. Photos go to the album instead.
+private struct ReceivedFolderCard: View {
+    @ObservedObject var folder: ReceivedFolder
+    let open: () -> Void
+    @State private var problem = ""
+    var body: some View {
+        BridgeCard {
+            Text("받은 파일 폴더").font(.headline)
+            Label(folder.label, systemImage: "folder").font(.callout).textSelection(.enabled).help(folder.url.path)
+            if folder.missing {
+                Text("고른 폴더를 찾을 수 없어서 지금은 기본 폴더에 저장해요. 폴더가 다시 보이면 그곳에 저장해요.").font(.caption).foregroundStyle(.red)
+            }
+            if !problem.isEmpty { Text(problem).font(.caption).foregroundStyle(.red) }
+            Text("Galaxy에서 보낸 동영상, 문서 같은 파일을 여기에 원본 그대로 저장해요. 사진은 기록의 앨범에 있어요. 폴더를 바꿔도 이미 받은 파일은 옮기지 않아요.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("폴더 열기", action: open)
+                Button("다른 폴더 고르기", action: choose)
+                if folder.picked != nil || folder.missing { Button("기본 폴더로 되돌리기") { problem = ""; folder.reset() } }
+            }
+        }.onAppear { folder.refresh() }
+    }
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true
+        panel.directoryURL = folder.url.deletingLastPathComponent()
+        panel.message = "Galaxy에서 받은 파일을 저장할 폴더를 골라 주세요. 새 폴더를 만들어도 돼요."
+        panel.prompt = "이 폴더에 저장"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        problem = folder.pick(url) ? "" : "이 폴더에는 저장할 수 없어요. 다른 폴더를 골라 주세요."
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var model: BridgeAppModel
     @ObservedObject var ble: BLECentralManager
@@ -192,6 +225,7 @@ struct ContentView: View {
                 Button("연결 끄기") { ble.stop() }.disabled(!ble.active)
             }
         }
+        ReceivedFolderCard(folder: ble.receivedFolder, open: model.openReceivedFolder)
         if !ble.hasPairing || editPairing { pairingEditor }
         else {
             BridgeCard {

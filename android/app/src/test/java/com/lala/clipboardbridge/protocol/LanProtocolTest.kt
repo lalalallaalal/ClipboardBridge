@@ -54,14 +54,31 @@ class LanProtocolTest {
     }
     @Test fun photoGroupVectorAndBounds() {
         val body = ByteArray(8) { (it + 1).toByte() } + byteArrayOf(10, 0, 3, 0)
-        val group = PhotoGroup.decode(body)
+        val group = ShareGroup.decode(body)
         assertEquals(10, group.total); assertEquals(3, group.index); assertArrayEquals(body, group.body())
         assertEquals(LanProtocol.PHONE_GROUP, LanProtocol.header(LanProtocol.Header(LanProtocol.PHONE_GROUP, 7, 12).bytes()).kind)
         assertThrows(IllegalArgumentException::class.java) { LanProtocol.Header(LanProtocol.PHONE_GROUP, 7, 13) }
-        for ((total, index) in listOf(1 to 0, 101 to 0, 10 to 10)) assertThrows(IllegalArgumentException::class.java) {
-            PhotoGroup.decode(body.copyOf(8) + SecureProtocol.u16(total) + SecureProtocol.u16(index))
+        for ((total, index) in listOf(0 to 0, 101 to 0, 10 to 10)) assertThrows(IllegalArgumentException::class.java) {
+            ShareGroup.decode(body.copyOf(8) + SecureProtocol.u16(total) + SecureProtocol.u16(index))
         }
-        assertThrows(IllegalArgumentException::class.java) { PhotoGroup.decode(body.copyOf(11)) }
+        assertThrows(IllegalArgumentException::class.java) { ShareGroup.decode(body.copyOf(11)) }
+    }
+    @Test fun fileVectorAndBounds() {
+        val position = ByteArray(8) { (it + 1).toByte() } + byteArrayOf(2, 0, 1, 0)
+        val body = position + byteArrayOf(0, 0, 0, 64, 0, 0, 0, 0) + "보고서.pdf".toByteArray()
+        val file = ShareFile.decode(body)
+        assertEquals("보고서.pdf", file.name); assertEquals(ShareFile.MAX_SIZE, file.size); assertEquals(1, file.group.index)
+        assertArrayEquals(body, file.body())
+        val unknown = position + ByteArray(8) { -1 } + byteArrayOf(97)
+        assertNull(ShareFile.decode(unknown).size); assertArrayEquals(unknown, ShareFile.decode(unknown).body())
+        for (bad in listOf(position + byteArrayOf(1, 0, 0, 64, 0, 0, 0, 0, 97), position + ByteArray(8), position + ByteArray(8) + byteArrayOf(-1),
+            position + ByteArray(8) + ByteArray(256) { 97 })) assertThrows(IllegalArgumentException::class.java) { ShareFile.decode(bad) }
+        assertArrayEquals(byteArrayOf(1, 5, 0, 0, 0, 0, 0, 0, 0), ShareFile.end(true, 5))
+        LanProtocol.Header(LanProtocol.PHONE_FILE_PART, 1, LanProtocol.MAX_FILE_PART)
+        for ((kind, length) in listOf(LanProtocol.PHONE_FILE to 20, LanProtocol.PHONE_FILE_PART to 0,
+            LanProtocol.PHONE_FILE_PART to LanProtocol.MAX_FILE_PART + 1, LanProtocol.PHONE_FILE_END to 8)) {
+            assertThrows(IllegalArgumentException::class.java) { LanProtocol.Header(kind, 1, length) }
+        }
     }
     @Test fun featuresAreRecognisedOnlyInTheirOwnProbe() {
         val body = "CBLFEAT1".toByteArray() + byteArrayOf(1, 0, 0, 0)

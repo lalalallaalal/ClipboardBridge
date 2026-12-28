@@ -5,14 +5,29 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Photos the user shared together on the phone, received so far.
-struct ReceivedPhotos {
+/// Photos and files the user shared together on the phone, received so far.
+struct ReceivedShare {
     let group: Data
     let started = Date()
-    var photos: [Int: UUID] = [:] // By position, so a photo that is sent again replaces itself.
-    /// The clipboard after these photos were last put there. Any other value means the user has copied something since.
-    var changeCount: Int?
-    var ids: [UUID] { photos.sorted { $0.key < $1.key }.map(\.value) }
+    var items: [Int: SharedItem] = [:] // By position, so an item that is sent again replaces itself.
+    /// The clipboard when the share began, or after its items were last put there. Any other value means the user has
+    /// copied something since.
+    var changeCount: Int
+    var ordered: [SharedItem] { items.sorted { $0.key < $1.key }.map(\.value) }
+    /// "사진 3장", "파일 2개" or both, with the particle that follows.
+    var label: String {
+        let photos = items.values.count { $0.photo != nil }, files = items.count - photos
+        return files == 0 ? "사진 \(photos)장을" : photos == 0 ? "파일 \(files)개를" : "사진 \(photos)장과 파일 \(files)개를"
+    }
+}
+/// The file that is arriving.
+private struct IncomingFile {
+    let file: ShareFile
+    let token = UUID()
+    let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Receiving a file") // No sleep, no App Nap.
+    var bytes = 0
+    var shown = -1
+    func finish() { ProcessInfo.processInfo.endActivity(activity) }
 }
 
 struct DiscoveredPhone: Identifiable {
@@ -36,14 +51,17 @@ final class BLECentralManager: NSObject, ObservableObject {
     @Published private(set) var benchmarkResult = ""
     let history: HistoryStore
     private let board: NSPasteboard
+    let receivedFolder: ReceivedFolder
+    private let files = ReceivedFiles()
+    private var incomingFile: IncomingFile?
     private var pendingHistoryText: String?
     private let lan = LanClient()
     private var lanWired = false
     private var benchmarkTask: Task<Void, Never>?
     private var clipboardDetectedAt: TimeInterval?
     /// Tests pass their own history and pasteboard, so they never touch the user's.
-    init(history: HistoryStore? = nil, board: NSPasteboard = .general) {
-        self.history = history ?? HistoryStore(); self.board = board
+    init(history: HistoryStore? = nil, board: NSPasteboard = .general, folder: ReceivedFolder? = nil) {
+        self.history = history ?? HistoryStore(); self.board = board; receivedFolder = folder ?? ReceivedFolder()
     }
     var canShare: Bool { authenticated || lanReady }
     @Published private(set) var waiting = false
@@ -52,8 +70,8 @@ final class BLECentralManager: NSObject, ObservableObject {
     @Published private(set) var received = 0
     @Published private(set) var receivedImage: ClipboardImage?
     @Published private(set) var automaticReceive = UserDefaults.standard.object(forKey: "ClipboardBridge.automaticReceive") as? Bool ?? true
-    @Published private var receivedPhotos: ReceivedPhotos?
-    var hasReceivedItem: Bool { receivedText != nil || receivedImage != nil || receivedPhotos != nil }
+    @Published private var receivedShare: ReceivedShare?
+    var hasReceivedItem: Bool { receivedText != nil || receivedImage != nil || receivedShare?.items.isEmpty == false }
     @Published private(set) var receivedText: String?
     @Published private(set) var delivery = "—"
     @Published private(set) var progress: Double = 0
@@ -112,6 +130,8 @@ final class BLECentralManager: NSObject, ObservableObject {
             guard let self else { throw SecureProtocol.Failure.notReady }
             return try await self.receivePhone(kind: kind, bytes: bytes, group: group)
         }
+        lan.onPhoneEnded = { [weak self] in self?.dropIncomingFile() }
+        Task { [files, folders = [receivedFolder.standard, receivedFolder.picked].compactMap { $0 }] in await files.removeLeftovers(in: folders) }
         lan.onChange = { [weak self] in
             guard let self else { return }
             let sharedBefore = self.canShare, wasReady = self.lanReady
@@ -521,48 +541,110 @@ final class BLECentralManager: NSObject, ObservableObject {
     }
     func copyReceived() {
         guard canShare, hasReceivedItem else { return }
-        if let photos = receivedPhotos {
-            let copied = copyPhotos(photos.ids)
-            receivedPhotos?.changeCount = board.changeCount
-            delivery = copied > 0 ? "사진 \(copied)장을 복사했어요. ⌘V로 한 번에 붙여넣으세요." : "받은 지 오래되어 복사하지 못했어요. 공유 기록에서 골라 복사해 주세요."
+        if let share = receivedShare {
+            let copied = copyShared(share.ordered)
+            if copied > 0 { receivedShare?.changeCount = board.changeCount }
+            delivery = copied == share.items.count ? "\(share.label) 복사했어요. ⌘V로 붙여넣으세요."
+                : copied > 0 ? "\(share.items.count)개 중 \(copied)개를 복사했어요. 나머지는 옮겼거나 지워서 찾을 수 없어요."
+                : "받은 지 오래되었거나 옮겨서 복사하지 못했어요. 공유 기록이나 받은 파일 폴더에서 찾아 주세요."
             return
         }
         delivery = writeRemoteClipboard(text: receivedText, image: receivedImage)
             ? "복사했어요. ⌘V로 붙여넣으세요." : "복사하지 못했어요. 다시 눌러 주세요."
     }
-    /// Puts all photos of the group received so far on the clipboard, unless the user has copied something else meanwhile.
-    func receivePhoto(_ image: ClipboardImage, _ position: PhotoGroup) async -> UInt8 {
-        if receivedPhotos?.group != position.id { receivedPhotos = ReceivedPhotos(group: position.id) }
+    /// Items shared together belong to one share. Its first item decides which clipboard it may replace.
+    private func join(_ group: Data) {
+        guard receivedShare?.group != group else { return }
+        receivedShare = ReceivedShare(group: group, changeCount: board.changeCount)
         receivedText = nil; receivedImage = nil
-        let first = receivedPhotos!.photos.isEmpty
+    }
+    func receivePhoto(_ image: ClipboardImage, _ position: ShareGroup) async -> UInt8 {
+        join(position.id)
         var stored = true
-        if receivedPhotos?.photos[position.index] == nil {
-            let id = UUID(), name = HistorySummary.groupFileName(for: receivedPhotos!.started, index: position.index, format: image.format)
+        if receivedShare?.items[position.index] == nil {
+            let id = UUID(), name = HistorySummary.groupFileName(for: receivedShare!.started, index: position.index, format: image.format)
             received += 1
             stored = await history.receivePhoto(image, id: id, name: name)
-            guard receivedPhotos?.group == position.id else { return 0 }
-            if stored { receivedPhotos?.photos[position.index] = id }
+            guard receivedShare?.group == position.id else { return 0 }
+            if stored { receivedShare?.items[position.index] = .photo(id) }
         }
-        let count = receivedPhotos!.photos.count
-        guard automaticReceive, first || receivedPhotos?.changeCount == board.changeCount else {
-            delivery = "Galaxy에서 사진 \(count)장을 받았어요. ‘받은 내용 복사’를 눌러 주세요."
+        return copyShare(complete: stored)
+    }
+    /// Puts everything of the share received so far on the clipboard, unless the user has copied something else meanwhile.
+    private func copyShare(complete: Bool) -> UInt8 {
+        guard let share = receivedShare else { return 0 }
+        guard automaticReceive, share.changeCount == board.changeCount else {
+            delivery = "Galaxy에서 \(share.label) 받았어요. ‘받은 내용 복사’를 눌러 주세요."
             return 0
         }
-        guard stored, copyPhotos(receivedPhotos!.ids) == count else {
-            delivery = "사진을 받았지만 모두 복사하지는 못했어요. 공유 기록에서 골라 복사해 주세요."
+        let copied = copyShared(share.ordered)
+        receivedShare?.changeCount = board.changeCount
+        guard complete, copied == share.items.count else {
+            delivery = "받았지만 모두 복사하지는 못했어요. 공유 기록에서 골라 복사해 주세요."
             return 3
         }
-        receivedPhotos?.changeCount = board.changeCount
-        delivery = "Galaxy에서 받은 사진 \(count)장을 복사했어요. ⌘V로 한 번에 붙여넣으세요."
+        delivery = "Galaxy에서 받은 \(share.label) 복사했어요. ⌘V로 \(copied > 1 ? "한 번에 " : "")붙여넣으세요."
         return 1
     }
-    private func copyPhotos(_ ids: [UUID]) -> Int {
-        let copied = history.copyFiles(ids, to: board)
+    private func copyShared(_ items: [SharedItem]) -> Int {
+        let copied = history.copyFiles(items, to: board)
         clipboardPreparation?.cancel(); clipboardPreparation = nil
         clipboardForwarder.arm(changeCount: board.changeCount)
         return copied
     }
-    private func receivePhone(kind: LanProtocol.Kind, bytes: Data, group: PhotoGroup?) async throws -> UInt8 {
+    /// A file arrives as an announcement, its parts and an end. The status answers each of them.
+    func receiveFile(_ kind: LanProtocol.Kind, _ bytes: Data) async throws -> UInt8 {
+        if kind == .phoneFile {
+            let file = try ShareFile(body: bytes)
+            dropIncomingFile(); join(file.group.id)
+            let incoming = IncomingFile(file: file); incomingFile = incoming
+            receivedFolder.refresh()
+            guard await files.begin(file, token: incoming.token, in: receivedFolder.url) else {
+                if incomingFile?.token == incoming.token { dropIncomingFile() }
+                delivery = "파일을 저장하지 못했어요. Mac의 저장 공간과 받은 파일 폴더를 확인해 주세요."
+                return ShareFile.notSaved
+            }
+            showIncoming()
+            return 0
+        }
+        guard let incoming = incomingFile else { throw SecureProtocol.Failure.invalid }
+        if kind == .phoneFilePart {
+            guard try await files.append(bytes) else {
+                delivery = "파일을 저장하지 못했어요. Mac의 저장 공간을 확인해 주세요."
+                return ShareFile.notSaved
+            }
+            incomingFile?.bytes += bytes.count; showIncoming()
+            return 0
+        }
+        let result = try await files.end(ShareFile.End(body: bytes))
+        incomingFile?.finish(); incomingFile = nil
+        switch result {
+        case let .saved(url):
+            received += 1
+            history.record(direction: .toMac, kind: .file, payload: HistoryFile(name: url.lastPathComponent, size: incoming.bytes).body)
+            guard receivedShare?.group == incoming.file.group.id else { return 0 }
+            receivedShare?.items[incoming.file.group.index] = .file(url)
+            return copyShare(complete: true)
+        case .discarded: delivery = "Galaxy에서 파일 보내기를 멈췄어요."; return 0
+        case .failed: delivery = "파일을 저장하지 못했어요. Mac의 저장 공간과 받은 파일 폴더를 확인해 주세요."; return ShareFile.notSaved
+        }
+    }
+    private func showIncoming() {
+        guard let incoming = incomingFile else { return }
+        // A large file arrives in hundreds of parts. The screen does not need more than a hundred steps.
+        let step = incoming.file.size.map { $0 > 0 ? incoming.bytes * 100 / $0 : 100 } ?? incoming.bytes / (10 * 1_048_576)
+        guard step != incoming.shown else { return }
+        incomingFile?.shown = step
+        delivery = "Galaxy에서 파일을 받고 있어요 · " + (incoming.file.size.map { "\(sizeText($0)) 중 " } ?? "") + sizeText(incoming.bytes)
+    }
+    private func dropIncomingFile() {
+        guard let incoming = incomingFile else { return }
+        incoming.finish(); incomingFile = nil
+        delivery = "연결이 끊겨 파일을 다 받지 못했어요."
+        Task { [files] in await files.abandon(incoming.token) }
+    }
+    private func receivePhone(kind: LanProtocol.Kind, bytes: Data, group: ShareGroup?) async throws -> UInt8 {
+        if [.phoneFile, .phoneFilePart, .phoneFileEnd].contains(kind) { return try await receiveFile(kind, bytes) }
         let image: ClipboardImage?, text: String?
         if kind == .phoneImage {
             let decode = Task.detached(priority: .userInitiated) {
@@ -582,7 +664,7 @@ final class BLECentralManager: NSObject, ObservableObject {
         try Task.checkCancellation()
         guard lanReady else { throw SecureProtocol.Failure.notReady }
         if let group, let image { return await receivePhoto(image, group) }
-        receivedText = text; receivedImage = image; receivedPhotos = nil; received += 1
+        receivedText = text; receivedImage = image; receivedShare = nil; received += 1
         let status: UInt8 = automaticReceive ? (writeRemoteClipboard(text: text, image: image) ? 1 : 3) : 0
         history.record(direction: .toMac, kind: image == nil ? .text : .image, payload: bytes)
         delivery = status == 1 ? "Galaxy에서 받은 내용을 복사했어요. ⌘V로 붙여넣으세요."
@@ -592,6 +674,7 @@ final class BLECentralManager: NSObject, ObservableObject {
     func copyHistory(_ id: UUID) {
         history.read(id) { [weak self] record in
             guard let self else { return }
+            if record.kind == .file { self.copyHistoryFile(record); return }
             board.clearContents()
             let copied = record.kind == .text
                 ? board.setString(String(data: record.payload, encoding: .utf8) ?? "", forType: .string)
@@ -602,9 +685,21 @@ final class BLECentralManager: NSObject, ObservableObject {
             self.delivery = copied ? "복사했어요. 원하는 앱에 붙여넣으세요." : "기록을 복사하지 못했어요."
         }
     }
+    private func copyHistoryFile(_ record: HistoryRecord) {
+        guard let url = receivedFile(record.summary) else { return }
+        delivery = copyShared([.file(url)]) == 1 ? "복사했어요. 원하는 앱에 붙여넣으세요." : "기록을 복사하지 못했어요."
+    }
+    func revealHistoryFile(_ row: HistorySummary) {
+        if let url = receivedFile(row) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    }
+    private func receivedFile(_ row: HistorySummary) -> URL? {
+        let url = receivedFolder.existing(row.preview, size: row.bytes)
+        if url == nil { delivery = "파일을 옮겼거나 지워서 찾을 수 없어요." }
+        return url
+    }
     func copyHistoryImages(_ ids: [UUID]) {
         guard ids.count > 1 else { ids.first.map(copyHistory); return }
-        let copied = copyPhotos(ids)
+        let copied = copyShared(ids.map(SharedItem.photo))
         delivery = copied > 0 ? "이미지 \(copied)장을 복사했어요. 원하는 앱에 붙여넣으세요." : "기록을 복사하지 못했어요."
     }
     func resendHistory(_ id: UUID) {
@@ -612,7 +707,7 @@ final class BLECentralManager: NSObject, ObservableObject {
             guard let self, self.canShare, !self.waiting else { return }
             self.clipboardDetectedAt = self.now
             if record.kind == .text, let text = String(data: record.payload, encoding: .utf8) { self.sendText(text) }
-            else if let image = try? ClipboardImage(encoded: record.payload) { self.sendImage(image) }
+            else if record.kind == .image, let image = try? ClipboardImage(encoded: record.payload) { self.sendImage(image) }
         }
     }
     private func process(_ events: [SecureSession.Event]) throws {
@@ -634,7 +729,7 @@ final class BLECentralManager: NSObject, ObservableObject {
                 }
                 if autoForwardEnabled && !lanReady { armClipboardForwarder() }
             case let .text(text):
-                receivedText = text; receivedImage = nil; receivedPhotos = nil; received += 1
+                receivedText = text; receivedImage = nil; receivedShare = nil; received += 1
                 history.record(direction: .toMac, kind: .text, payload: Data(text.utf8))
             case let .lanOffer(offer): lan.connect(offer)
             case .image: throw SecureProtocol.Failure.invalid // Images are Mac → Android only.

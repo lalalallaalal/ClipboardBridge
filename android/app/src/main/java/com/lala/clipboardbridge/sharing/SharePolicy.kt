@@ -32,7 +32,11 @@ object SharePolicy {
             else -> "Mac에서 ‘받은 내용 복사’를 눌러 주세요."
         }
     }
-    fun photoPause(sent: Int, remaining: Int) = "사진 ${sent}장을 보내고 멈췄어요. ${remaining}장이 남았어요."
+    fun sharePause(sent: Int, remaining: Int, photos: Boolean) = when {
+        sent == 0 -> "보내기를 멈췄어요. "
+        photos -> "사진 ${sent}장을 보내고 멈췄어요. "
+        else -> "${sent}개를 보내고 멈췄어요. "
+    } + if (photos) "${remaining}장이 남았어요." else "${remaining}개가 남았어요."
     fun boundedRead(input: InputStream, limit: Int = MAX_SOURCE): ByteArray {
         val result = ByteArrayOutputStream(); val buffer = ByteArray(16384)
         while (true) {

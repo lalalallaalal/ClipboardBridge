@@ -10,6 +10,8 @@ final class DisplayTextTests: XCTestCase {
         XCTAssertEqual(sizeText(1_048_575), "1.0MB")
         XCTAssertEqual(sizeText(1_445_123), "1.4MB")
         XCTAssertEqual(sizeText(8_388_608), "8.0MB")
+        XCTAssertEqual(sizeText(1_073_636_966), "1023.9MB")
+        XCTAssertEqual(sizeText(1_073_741_823), "1.0GB")
     }
     func testDurationsUseSeconds() {
         XCTAssertEqual(durationText(0), "0.1초 미만")

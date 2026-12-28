@@ -116,6 +116,12 @@ private actor HistoryWorker {
     }
 }
 
+/// Something other apps can take as a file: a photo from the history, or a file in the folder for received files.
+enum SharedItem: Equatable {
+    case photo(UUID), file(URL)
+    var photo: UUID? { if case let .photo(id) = self { id } else { nil } }
+}
+
 @MainActor
 final class HistoryStore: ObservableObject {
     @Published private(set) var entries: [HistorySummary] = []
@@ -196,13 +202,26 @@ final class HistoryStore: ObservableObject {
     }
     /// Real files of these images, in the given order, for other apps to take. See `SharedImageFiles`.
     func files(for ids: [UUID]) -> [URL] {
+        let found = fileURLs(for: ids)
+        return ids.compactMap { found[$0] }
+    }
+    private func fileURLs(for ids: [UUID]) -> [UUID: URL] {
         let names = HistorySummary.exportFileNames(for: entries)
-        let made = reader.map { sharedFiles.make(ids.compactMap { id in names[id].map { (id, $0) } }, from: $0) } ?? [:]
-        return ids.compactMap { made[$0] ?? sharedFiles.existing($0) }
+        var found = reader.map { sharedFiles.make(ids.compactMap { id in names[id].map { (id, $0) } }, from: $0) } ?? [:]
+        for id in ids where found[id] == nil { found[id] = sharedFiles.existing(id) }
+        return found
     }
     /// Copies several images the way Finder copies files. Returns how many.
-    func copyFiles(_ ids: [UUID], to board: NSPasteboard) -> Int {
-        let urls = files(for: ids)
+    func copyFiles(_ ids: [UUID], to board: NSPasteboard) -> Int { copyFiles(ids.map(SharedItem.photo), to: board) }
+    /// Files that are gone are left out.
+    func copyFiles(_ items: [SharedItem], to board: NSPasteboard) -> Int {
+        let ids = items.compactMap(\.photo), photos = fileURLs(for: ids)
+        let urls = items.compactMap { item -> URL? in
+            switch item {
+            case let .photo(id): photos[id]
+            case let .file(url): FileManager.default.fileExists(atPath: url.path) ? url : nil
+            }
+        }
         guard !urls.isEmpty else { return 0 }
         board.clearContents()
         guard board.writeObjects(urls.map { $0 as NSURL }) else { return 0 }

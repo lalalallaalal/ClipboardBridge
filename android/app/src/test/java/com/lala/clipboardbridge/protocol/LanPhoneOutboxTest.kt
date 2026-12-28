@@ -40,6 +40,23 @@ class LanPhoneOutboxTest {
         assertFalse(fresh.waiting)
         assertThrows(IllegalStateException::class.java) { fresh.complete(1,byteArrayOf(1)+SecureProtocol.hash(bytes),1) }
     }
+    @Test fun partsOverlapAndEveryAnswerExtendsTheDeadline() {
+        val outbox = LanPhoneOutbox(); val part = byteArrayOf(1, 2, 3)
+        fun answer(id: Long, now: Long, bytes: ByteArray = part, status: Byte = 0) = outbox.complete(id, byteArrayOf(status) + SecureProtocol.hash(bytes), now)
+        repeat(LanPhoneOutbox.WINDOW) { outbox.begin(LanProtocol.PHONE_FILE_PART, part, 0) }
+        assertFalse(outbox.accepts(LanProtocol.PHONE_FILE_PART)); assertFalse(outbox.accepts(LanProtocol.PHONE_TEXT))
+        val end = ShareFile.end(true, 12)
+        outbox.begin(LanProtocol.PHONE_FILE_END, end, 0)
+        assertFalse(outbox.accepts(LanProtocol.PHONE_FILE_END))
+        assertThrows(IllegalArgumentException::class.java) { answer(2, 1) } // Only in order.
+        answer(1, 20_000); answer(2, 45_000)
+        assertFalse(outbox.expired(74_999)); assertTrue(outbox.expired(75_000))
+        assertEquals(4, answer(3, 50_000, status = 4).status)
+        assertThrows(IllegalArgumentException::class.java) { answer(4, 50_000, status = 5) }
+        answer(4, 50_000); assertEquals(1, answer(5, 50_001, end, 1).status)
+        assertFalse(outbox.waiting); assertFalse(outbox.expired(500_000))
+        assertTrue(outbox.accepts(LanProtocol.PHONE_TEXT))
+    }
     @Test fun sharedReverseVectorsAndOfferVersions() {
         val expected=byteArrayOf(67,66,76,49,10,-17,-51,-85,-119,0,0,16,0)
         assertArrayEquals(expected,LanProtocol.Header(LanProtocol.PHONE_IMAGE,0x89abcdefL,1048576).bytes())

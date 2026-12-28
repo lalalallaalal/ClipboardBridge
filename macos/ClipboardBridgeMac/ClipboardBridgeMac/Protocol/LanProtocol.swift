@@ -20,10 +20,10 @@ nonisolated struct LanOffer: Equatable {
     }
 }
 
-/// Position of one photo among several the user shared together. It arrives right before that photo.
-nonisolated struct PhotoGroup: Equatable {
+/// Position of one item among those the user shared together. For a photo it arrives right before it.
+nonisolated struct ShareGroup: Equatable {
     static let size = 12
-    static let maxPhotos = 100
+    static let maxItems = 100
     let id: Data
     let total: Int
     let index: Int
@@ -32,21 +32,54 @@ nonisolated struct PhotoGroup: Equatable {
         guard body.count == Self.size else { throw SecureProtocol.Failure.invalid }
         let bytes = Data(body)
         id = bytes.subdata(in: 0..<8); total = SecureProtocol.read16(bytes, 8); index = SecureProtocol.read16(bytes, 10)
-        guard (2...Self.maxPhotos).contains(total), index < total else { throw SecureProtocol.Failure.invalid }
+        guard (1...Self.maxItems).contains(total), index < total else { throw SecureProtocol.Failure.invalid }
     }
+}
+
+/// Announces one file. The contents follow in parts and are never in memory as a whole.
+nonisolated struct ShareFile: Equatable {
+    static let maxSize = 1024 * 1024 * 1024
+    static let maxName = 255
+    /// Receipt status: this Mac could not store the file.
+    static let notSaved: UInt8 = 4
+    let group: ShareGroup
+    let name: String
+    /// Nil when the phone does not know it yet.
+    let size: Int?
+    init(body: Data) throws {
+        guard (21...20 + Self.maxName).contains(body.count) else { throw SecureProtocol.Failure.invalid }
+        let bytes = Data(body), value = Self.read64(bytes, 12)
+        group = try ShareGroup(body: bytes.prefix(12)); name = try SecureProtocol.strictText(bytes.subdata(in: 20..<bytes.count))
+        size = value == .max ? nil : Int(exactly: value)
+        guard value == .max || value <= UInt64(Self.maxSize) else { throw SecureProtocol.Failure.invalid }
+    }
+    /// `size` is what was really sent, because some apps do not know it before.
+    struct End: Equatable {
+        static let length = 9
+        let complete: Bool
+        let size: Int
+        init(body: Data) throws {
+            let bytes = Data(body)
+            guard bytes.count == Self.length, bytes[0] <= 1, ShareFile.read64(bytes, 1) <= UInt64(maxSize) else { throw SecureProtocol.Failure.invalid }
+            complete = bytes[0] == 1; size = Int(ShareFile.read64(bytes, 1))
+        }
+    }
+    fileprivate static func read64(_ bytes: Data, _ at: Int) -> UInt64 { (0..<8).reduce(0) { $0 | UInt64(bytes[at + $1]) << (8 * $1) } }
 }
 
 /// What this Mac understands beyond the offer version. It is sent as a small probe, which every phone version answers,
 /// so older phones stay connected and simply ignore it.
 nonisolated enum LanFeatures {
     static let photoGroups = 1
-    static let body = Data("CBLFEAT1".utf8) + SecureProtocol.u32(photoGroups)
+    static let files = 2
+    static let body = Data("CBLFEAT1".utf8) + SecureProtocol.u32(photoGroups | files)
 }
 
 nonisolated enum LanProtocol {
     static let maxImage = 8 * 1024 * 1024
     static let maxProbe = 4 * 1024 * 1024
-    enum Kind: UInt8 { case hello = 1, welcome, probe, image, text, receipt, ping, pong, phoneText, phoneImage, phoneReceipt, phoneGroup }
+    static let maxFilePart = 1024 * 1024
+    enum Kind: UInt8 { case hello = 1, welcome, probe, image, text, receipt, ping, pong, phoneText, phoneImage, phoneReceipt, phoneGroup, phoneFile, phoneFilePart, phoneFileEnd }
     struct Header {
         let kind: Kind
         let id: UInt32
@@ -60,7 +93,10 @@ nonisolated enum LanProtocol {
             case .image, .phoneImage: valid = id > 0 && (33...maxImage).contains(length)
             case .text, .phoneText: valid = id > 0 && (1...SecureProtocol.maxText).contains(length)
             case .receipt, .phoneReceipt: valid = id > 0 && length == 33
-            case .phoneGroup: valid = id > 0 && length == PhotoGroup.size
+            case .phoneGroup: valid = id > 0 && length == ShareGroup.size
+            case .phoneFile: valid = id > 0 && (21...20 + ShareFile.maxName).contains(length)
+            case .phoneFilePart: valid = id > 0 && (1...maxFilePart).contains(length)
+            case .phoneFileEnd: valid = id > 0 && length == ShareFile.End.length
             }
             guard valid else { throw SecureProtocol.Failure.invalid }
             self.kind = kind; self.id = id; self.length = length

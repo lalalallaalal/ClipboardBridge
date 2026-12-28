@@ -45,6 +45,7 @@ private struct BridgeMenu: View {
         Button("연결 끄기") { ble.stop() }
         Divider()
         Button("ClipboardBridge 열기", action: model.showSettings)
+        Button("받은 파일 폴더 열기", action: model.openReceivedFolder)
         Toggle("Mac을 켜면 자동으로 실행", isOn: Binding(get: { model.launchAtLogin }, set: model.setLaunchAtLogin))
             .disabled(model.loginBusy)
         if model.loginNeedsApproval { Button("시스템 설정에서 허용하기", action: model.openLoginSettings) }

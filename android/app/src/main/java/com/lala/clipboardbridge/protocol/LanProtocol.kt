@@ -25,17 +25,39 @@ class LanTicket(val offer: LanOffer, val expires: Long) {
     }
 }
 
-/** Position of one photo among several the user shared together. Sent right before that photo. */
-class PhotoGroup(val id: ByteArray, val total: Int, val index: Int) {
-    init { require(id.size == ID_SIZE && total in 2..MAX_PHOTOS && index in 0 until total) }
+/** Position of one item among those the user shared together. */
+class ShareGroup(val id: ByteArray, val total: Int, val index: Int) {
+    init { require(id.size == ID_SIZE && total in 1..MAX_ITEMS && index in 0 until total) }
     fun body() = id + SecureProtocol.u16(total) + SecureProtocol.u16(index)
     companion object {
         const val ID_SIZE = 8
         const val SIZE = 12
-        const val MAX_PHOTOS = 100
-        fun decode(bytes: ByteArray): PhotoGroup {
+        const val MAX_ITEMS = 100
+        fun decode(bytes: ByteArray): ShareGroup {
             require(bytes.size == SIZE)
-            return PhotoGroup(bytes.copyOfRange(0, 8), SecureProtocol.read16(bytes, 8), SecureProtocol.read16(bytes, 10))
+            return ShareGroup(bytes.copyOfRange(0, 8), SecureProtocol.read16(bytes, 8), SecureProtocol.read16(bytes, 10))
+        }
+    }
+}
+
+/** Announces one file. The contents follow in parts and are never in memory as a whole. */
+class ShareFile(val group: ShareGroup, val name: String, val size: Long?) {
+    init { require(name.toByteArray().size in 1..MAX_NAME && (size == null || size in 0..MAX_SIZE)) }
+    fun body() = group.body() + u64(size ?: UNKNOWN) + name.toByteArray()
+    companion object {
+        const val MAX_SIZE = 1024L * 1024 * 1024
+        const val MAX_NAME = 255
+        const val END_SIZE = 9
+        /** Receipt status: the Mac could not store the file. */
+        const val NOT_SAVED = 4
+        private const val UNKNOWN = -1L
+        private fun u64(value: Long) = ByteArray(8) { (value ushr (it * 8)).toByte() }
+        /** `size` is what was really sent, because some apps do not know it before. */
+        fun end(complete: Boolean, size: Long) = byteArrayOf(if (complete) 1 else 0) + u64(size)
+        fun decode(bytes: ByteArray): ShareFile {
+            require(bytes.size in 21..20 + MAX_NAME)
+            val size = (0..7).fold(0L) { value, i -> value or ((bytes[12 + i].toLong() and 255) shl (8 * i)) }
+            return ShareFile(ShareGroup.decode(bytes.copyOf(12)), SecureProtocol.strictText(bytes.copyOfRange(20, bytes.size)), size.takeIf { it != UNKNOWN })
         }
     }
 }
@@ -46,6 +68,7 @@ class PhotoGroup(val id: ByteArray, val total: Int, val index: Int) {
  */
 object LanFeatures {
     const val PHOTO_GROUPS = 1
+    const val FILES = 2
     private val PREFIX = "CBLFEAT1".toByteArray(Charsets.US_ASCII)
     fun body(features: Int) = PREFIX + SecureProtocol.u32(features)
     fun decode(probe: ByteArray): Int? =
@@ -58,7 +81,8 @@ object LanProtocol {
     const val HELLO = 1; const val WELCOME = 2; const val PROBE = 3; const val IMAGE = 4
     const val TEXT = 5; const val RECEIPT = 6; const val PING = 7; const val PONG = 8
     const val PHONE_TEXT = 9; const val PHONE_IMAGE = 10; const val PHONE_RECEIPT = 11
-    const val PHONE_GROUP = 12
+    const val PHONE_GROUP = 12; const val PHONE_FILE = 13; const val PHONE_FILE_PART = 14; const val PHONE_FILE_END = 15
+    const val MAX_FILE_PART = 1024 * 1024
     data class Header(val kind: Int, val id: Long, val length: Int) {
         init {
             require(id in 0..0xffffffffL)
@@ -69,7 +93,10 @@ object LanProtocol {
                 IMAGE, PHONE_IMAGE -> id > 0 && length in 33..MAX_IMAGE
                 TEXT, PHONE_TEXT -> id > 0 && length in 1..SecureProtocol.MAX_TEXT
                 RECEIPT, PHONE_RECEIPT -> id > 0 && length == 33
-                PHONE_GROUP -> id > 0 && length == PhotoGroup.SIZE
+                PHONE_GROUP -> id > 0 && length == ShareGroup.SIZE
+                PHONE_FILE -> id > 0 && length in 21..20 + ShareFile.MAX_NAME
+                PHONE_FILE_PART -> id > 0 && length in 1..MAX_FILE_PART
+                PHONE_FILE_END -> id > 0 && length == ShareFile.END_SIZE
                 else -> false
             })
         }
